@@ -1,0 +1,5418 @@
+-- ============================================================================
+-- TheFlow.lua (Merged: Engine + UI + Settings + Ignored View)
+-- ============================================================================
+
+local ADDON_NAME, NS = ...
+
+local Flow = CreateFrame("Frame", "TheFlowFrame", UIParent, "BackdropTemplate")
+NS.Flow = Flow
+
+local DEFAULTS = {
+  point = "TOPLEFT",
+  relPoint = "TOPLEFT",
+  x = 16,
+  y = -116,
+  userMoved = false,
+  shown = true,
+  collapsed = false,
+  autoCollapsed = false,
+  hideFutureSteps = false,
+  minimapAngle = 220,
+  fontSize = 12,
+  showRegularQuests = true,
+  showEventQuests = true,
+  showSeasonalQuests = true,
+  hideChainNext = false,
+  showRepeatableQuests = true,
+  showGreyQuests = true,
+  showOrangeQuests = true,
+  showRedQuests = true,
+  showEliteQuests = true,
+  showPvpQuests = true,
+  showClassQuests = true,
+  showProfessionQuests = true,
+  showOtherObjectives = true,
+  showBlizzardTracker = true,
+  disableBlizzardAreaHighlights = false,
+  autoSellJunk = true,
+  inactiveCards = {},
+  customCardOrder = {},
+  ignoredCards = {},
+}
+
+function Flow:InitDB()
+  TheFlowDB = TheFlowDB or {}
+  for k, v in pairs(DEFAULTS) do
+    if TheFlowDB[k] == nil then
+      TheFlowDB[k] = (type(v) == "table") and {} or v
+    end
+  end
+  if type(TheFlowDB.inactiveCards) ~= "table" then
+    TheFlowDB.inactiveCards = {}
+  end
+  if type(TheFlowDB.customCardOrder) ~= "table" then
+    TheFlowDB.customCardOrder = {}
+  end
+  if type(TheFlowDB.ignoredCards) ~= "table" then
+    TheFlowDB.ignoredCards = {}
+  end
+  -- Expand the quest list window by default on world entry
+  TheFlowDB.collapsed = false
+  TheFlowDB.autoCollapsed = false
+  if TheFlowDB.shown == nil then
+    TheFlowDB.shown = true
+  end
+end
+Flow:InitDB()
+
+local CLIENT_LOCALE = GetLocale and GetLocale() or "enUS"
+
+local LOCALE_STRINGS = {
+  enUS = {
+    FROM = "From: %s",
+    RETURN_TO = "Return to: %s",
+    GIVER_LABEL = "Giver: %s",
+    TAKER_LABEL = "Turn-in: %s",
+    RETURN_QUEST = COMPLETE or "Turn In",
+    STARTS_FROM = "Starts from: %s",
+    COMPLETE_OBJ = "Complete objective",
+    TAKE = "Взять:",
+    TURN_IN = "Сдать:",
+    FAILED = "Failed",
+    IN_PROGRESS = "In Progress",
+    LOCKED = "Далее:",
+    QUEST_ID_FMT = "Quest ID: |cff9ca3af#%d|r",
+    OBJECTIVES_HDR = "|cffffd100Objectives:|r",
+    DROPS_HDR = "|cffffd100Dropped by (in this zone):|r",
+    DROPS_FROM = "Dropped by:",
+    COLLECT_HDR = "|cffffd100Items to collect:|r",
+    ACTIVE_PART = "Active",
+    PASSIVE_PART = "Passive",
+    IGNORED_PART = "Ignored Quests",
+    IGNORED_BY_FMT = "Ignored by: |cff60a5fa%s|r",
+    IGNORE_TIP = "Ignore quest (account-wide)",
+    UNIGNORE_TIP = "Restore quest to active list",
+    IGNORED_VIEW_TIP = "View / Hide Ignored Quests",
+    NO_IGNORED = "|cff9ca3afNo ignored quests stored.|r",
+    REFRESH_TIP = "Refresh",
+    LOADING_DB = "Loading QuestieDB...",
+    ZONE_FMT = "Zone: |cff60a5fa%s|r",
+    NEARBY_FMT = "Zone clear — nearby: |cff34d399%s|r",
+    CLICK_MAP = "|cffffd100Click:|r Open World Map",
+    SHIFT_DB = "|cff9ca3afShift-Click:|r Inspect raw QuestieDB record",
+    DRAG_CARD = "|cff60a5faDrag left handle:|r Reorder card",
+    RCLICK_INAC = "|cfff87171Right-Click:|r Move to passive",
+    RCLICK_ACT = "|cff34d399Right-Click:|r Return to active",
+    COLLAPSE_TIP = "Collapse / Expand",
+    FUTURE_TIP = "Hide / Show Passive Steps",
+    NO_QUESTS = "|cff9ca3afNo quests matched in this or nearby zones (Candidates: %d / DB total: %d).\nCheck Settings or click Refresh.|r",
+    SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
+    OPT_REGULAR = "Show Regular Quests",
+    OPT_EVENT = "Show Event Quests",
+    OPT_SEASONAL = "Show Seasonal / Events",
+    CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests (Далее:)",
+    OPT_REPEATABLE = "Show Repeatable Quests",
+    OPT_GREY = "Show Grey Quests",
+    OPT_ORANGE = "Show Orange Quests",
+    OPT_RED = "Show Red Quests",
+    OPT_ELITE = "Show Elite / Group",
+    OPT_PVP = "Show PvP Quests",
+    OPT_CLASS = "Show Class Quests",
+    OPT_PROFESSION = "Show Profession Quests",
+    OPT_FUTURE_OBJ = "Show Passive Card Objectives",
+    OPT_BLIZZ_TRACKER = "Show Blizzard Quest Panel",
+    OPT_DISABLE_BLIZZ_AREA = "Disable Blizzard Area Highlights",
+    OPT_AUTO_SELL_JUNK = "Auto-sell Junk to Vendors",
+    OPT_GROUP_QUEST_TYPES = "Quest Types",
+    AUTO_SELL_MSG = "|cffffd100[The Flow]|r Sold %d junk item(s) for %s.",
+    OPT_NOTE = "Right-click a card to toggle passive. Drag the left grip handle on a card to reorder.",
+    MINIMAP_LCLICK = "Left-Click: Settings",
+    MINIMAP_RCLICK = "Right-Click: Toggle Window",
+    DB_NOT_FOUND = "|cffffd100[The Flow]|r Quest ID %d not found in QuestieDB.",
+    DB_RECORD_HDR = "|cffffd100QuestieDB Record|r",
+    DB_RECORD_CHAT = "|cffffd100[The Flow — QuestieDB Record]|r\n",
+  },
+  ruRU = {
+    FROM = "От: %s",
+    RETURN_TO = "Сдать: %s",
+    GIVER_LABEL = "Выдает: %s",
+    TAKER_LABEL = "Принимает: %s",
+    RETURN_QUEST = "Сдать",
+    STARTS_FROM = "Начинает: %s",
+    COMPLETE_OBJ = "Выполнить задание",
+    TAKE = "Взять:",
+    TURN_IN = "Сдать:",
+    FAILED = "Провалено",
+    IN_PROGRESS = "В процессе",
+    LOCKED = "Далее:",
+    QUEST_ID_FMT = "ID задания: |cff9ca3af#%d|r",
+    OBJECTIVES_HDR = "|cffffd100Цели:|r",
+    DROPS_HDR = "|cffffd100Выпадает с (в этой зоне):|r",
+    DROPS_FROM = "Выпадает с:",
+    COLLECT_HDR = "|cffffd100Собрать предметы:|r",
+    ACTIVE_PART = "Активные",
+    PASSIVE_PART = "Пассивные",
+    IGNORED_PART = "Скрытые задания",
+    IGNORED_BY_FMT = "Скрыл: |cff60a5fa%s|r",
+    IGNORE_TIP = "Скрыть задание (для всех персонажей)",
+    UNIGNORE_TIP = "Вернуть задание в список",
+    IGNORED_VIEW_TIP = "Показать / Скрыть игнорируемые задания",
+    NO_IGNORED = "|cff9ca3afНет скрытых заданий.|r",
+    REFRESH_TIP = "Обновить",
+    LOADING_DB = "Загрузка QuestieDB...",
+    ZONE_FMT = "Зона: |cff60a5fa%s|r",
+    NEARBY_FMT = "Зона пуста — ближайшие: |cff34d399%s|r",
+    CLICK_MAP = "|cffffd100Клик:|r Открыть карту",
+    SHIFT_DB = "|cff9ca3afShift-клик:|r Запись QuestieDB",
+    DRAG_CARD = "|cff60a5faПеретащить за левый блок:|r Изменить порядок",
+    RCLICK_INAC = "|cfff87171ПКМ:|r В пассивные",
+    RCLICK_ACT = "|cff34d399ПКМ:|r Вернуть в активные",
+    COLLAPSE_TIP = "Свернуть / Развернуть",
+    FUTURE_TIP = "Скрыть / Показать пассивные шаги",
+    NO_QUESTS = "|cff9ca3afЗадания не найдены в текущей или соседних зонах (Кандидаты: %d / Всего в БД: %d).\nПроверьте настройки или нажмите Обновить.|r",
+    SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
+    OPT_REGULAR = "Обычные задания",
+    OPT_EVENT = "Событийные задания",
+    OPT_SEASONAL = "Сезонные / События",
+    CHAIN_NEXT_TIP = "Показать / Скрыть задания далее по цепочке (Далее:)",
+    OPT_REPEATABLE = "Повторяемые задания",
+    OPT_GREY = "Серые задания",
+    OPT_ORANGE = "Оранжевые задания",
+    OPT_RED = "Красные задания",
+    OPT_ELITE = "Элитные / Групповые",
+    OPT_PVP = "PvP-задания",
+    OPT_CLASS = "Классовые задания",
+    OPT_PROFESSION = "Профессиональные задания",
+    OPT_FUTURE_OBJ = "Цели пассивных карточек",
+    OPT_BLIZZ_TRACKER = "Стандартный список заданий Blizzard",
+    OPT_DISABLE_BLIZZ_AREA = "Отключить подсветку областей Blizzard",
+    OPT_AUTO_SELL_JUNK = "Автопродажа хлама торговцам",
+    OPT_GROUP_QUEST_TYPES = "Типы заданий",
+    AUTO_SELL_MSG = "|cffffd100[The Flow]|r Продано %d ед. хлама за %s.",
+    OPT_NOTE = "ПКМ по карточке — переключить активность. Перетащите за левый край для сортировки.",
+    MINIMAP_LCLICK = "ЛКМ: Настройки",
+    MINIMAP_RCLICK = "ПКМ: Показать / Скрыть окно",
+    DB_NOT_FOUND = "|cffffd100[The Flow]|r Задание ID %d не найдено в QuestieDB.",
+    DB_RECORD_HDR = "|cffffd100Запись QuestieDB|r",
+    DB_RECORD_CHAT = "|cffffd100[The Flow — Запись QuestieDB]|r\n",
+  },
+}
+
+local L = setmetatable(LOCALE_STRINGS[CLIENT_LOCALE] or LOCALE_STRINGS.enUS, {
+  __index = LOCALE_STRINGS.enUS,
+})
+
+local function GetCurrentCharacterKey()
+  local name = (UnitName and UnitName("player")) or "Unknown"
+  local realm = (GetRealmName and GetRealmName()) or ""
+  if realm ~= "" then
+    return name .. "-" .. realm
+  end
+  return name
+end
+
+local function ToCamelCaseStatus(str)
+  if not str or str == "" then return "" end
+  local res = str:gsub("(%a)([%w_']*)", function(first, rest)
+    return first:upper() .. rest:lower()
+  end)
+  return res
+end
+
+local L_FROM = L.FROM
+local L_RETURN_TO = L.RETURN_TO
+local L_GIVER_LABEL = L.GIVER_LABEL
+local L_TAKER_LABEL = L.TAKER_LABEL
+local L_RETURN_QUEST = ToCamelCaseStatus(L.RETURN_QUEST)
+local L_COMPLETE_OBJ = L.COMPLETE_OBJ
+local L_TAKE_LABEL = L.TAKE
+local L_TURN_IN_LABEL = L.TURN_IN
+local L_FAILED_LABEL = ToCamelCaseStatus(L.FAILED)
+local L_LOCKED_LABEL = (CLIENT_LOCALE == "ruRU") and L.LOCKED or ToCamelCaseStatus(L.LOCKED)
+
+local activeQuestMap = {}
+
+local function CollectLiveQuestLogObjectives(logIndex, questID)
+  local liveLines = {}
+  if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard and logIndex then
+    local numObj = GetNumQuestLeaderBoards(logIndex) or 0
+    for j = 1, numObj do
+      local desc, _, isDone = GetQuestLogLeaderBoard(j, logIndex)
+      if desc and desc ~= "" then
+        liveLines[#liveLines + 1] = {
+          text = desc,
+          done = isDone and true or false,
+        }
+      end
+    end
+  elseif C_QuestLog and C_QuestLog.GetQuestObjectives and questID then
+    local objs = C_QuestLog.GetQuestObjectives(questID)
+    if type(objs) == "table" then
+      for _, o in ipairs(objs) do
+        if o.text and o.text ~= "" then
+          liveLines[#liveLines + 1] = {
+            text = o.text,
+            done = o.finished and true or false,
+          }
+        end
+      end
+    end
+  end
+  return liveLines
+end
+
+local function RebuildActiveQuestMap()
+  wipe(activeQuestMap)
+  if GetNumQuestLogEntries and GetQuestLogTitle then
+    local numEntries = GetNumQuestLogEntries()
+    for i = 1, numEntries do
+      local _, _, questTag, isHeader, _, isComplete, frequency, questID = GetQuestLogTitle(i)
+      if not isHeader and questID and questID > 0 then
+        activeQuestMap[questID] = {
+          isComplete = (isComplete == 1 or isComplete == true),
+          isFailed = (isComplete == -1),
+          questTag = questTag,
+          frequency = frequency,
+          logIndex = i,
+          liveObjectives = CollectLiveQuestLogObjectives(i, questID),
+        }
+      end
+    end
+  elseif C_QuestLog and C_QuestLog.GetNumQuestLogEntries then
+    local numEntries = C_QuestLog.GetNumQuestLogEntries()
+    for i = 1, numEntries do
+      local info = C_QuestLog.GetInfo(i)
+      if info and not info.isHeader and info.questID and info.questID > 0 then
+        local done = C_QuestLog.IsComplete and C_QuestLog.IsComplete(info.questID)
+        local failed = C_QuestLog.IsFailed and C_QuestLog.IsFailed(info.questID)
+        activeQuestMap[info.questID] = {
+          isComplete = done and true or false,
+          isFailed = failed and true or false,
+          questTag = info.questTag,
+          frequency = info.frequency,
+          logIndex = i,
+          liveObjectives = CollectLiveQuestLogObjectives(i, info.questID),
+        }
+      end
+    end
+  end
+end
+
+local function IsQuestCompleted(questID)
+  if not questID or questID <= 0 then return false end
+  if IsQuestFlaggedCompleted then
+    return IsQuestFlaggedCompleted(questID) and true or false
+  end
+  if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
+    return C_QuestLog.IsQuestFlaggedCompleted(questID) and true or false
+  end
+  return false
+end
+
+local function IsQuestActive(questID)
+  return activeQuestMap[questID] ~= nil
+end
+
+local function IsQuestReadyToTurnIn(questID)
+  return activeQuestMap[questID] and activeQuestMap[questID].isComplete == true
+end
+
+local function IsQuestFailed(questID)
+  return activeQuestMap[questID] and activeQuestMap[questID].isFailed == true
+end
+
+local function IsQuestGrey(questLevel)
+  if not questLevel or questLevel <= 0 then
+    return false
+  end
+  local pLevel = UnitLevel("player") or 1
+  local greenRange = (GetQuestGreenRange and GetQuestGreenRange()) or 5
+  return questLevel <= (pLevel - greenRange)
+end
+
+local function IsQuestOrange(questLevel)
+  if not questLevel or questLevel <= 0 then
+    return false
+  end
+  local pLevel = UnitLevel("player") or 1
+  local diff = questLevel - pLevel
+  return diff >= 3 and diff <= 4
+end
+
+local function IsQuestRed(questLevel)
+  if not questLevel or questLevel <= 0 then
+    return false
+  end
+  local pLevel = UnitLevel("player") or 1
+  local diff = questLevel - pLevel
+  return diff >= 5
+end
+
+local EVENT_AND_SEASONAL_SORT_IDS = {
+  [-22] = true, [-364] = true, [-365] = true, [-366] = true,
+  [-367] = true, [-368] = true, [-369] = true, [-370] = true,
+  [-371] = true, [-372] = true, [-373] = true, [-374] = true,
+  [-375] = true, [-376] = true, [-1001] = true, [-1002] = true,
+  [-1003] = true, [-1004] = true,
+}
+
+local PVP_SORT_OR_ZONE_IDS = {
+  [-25] = true, [30] = true, [443] = true, [461] = true,
+  [2597] = true, [3277] = true, [3358] = true, [3820] = true,
+  [4384] = true, [4710] = true,
+}
+
+local CLASS_QUEST_SORT_IDS = {
+  [-61] = true, [-81] = true, [-82] = true, [-141] = true, [-161] = true,
+  [-162] = true, [-261] = true, [-262] = true, [-263] = true, [-372] = true,
+}
+local PROFESSION_QUEST_SORT_IDS = {
+  [-24] = true, [-101] = true, [-121] = true, [-181] = true, [-182] = true,
+  [-201] = true, [-264] = true, [-304] = true, [-324] = true, [-371] = true,
+  [-373] = true,
+}
+
+local DB = {}
+NS.DB = DB
+
+local npcNameCache = {}
+local npcFactionCache = {}
+local npcSpawnsCache = {}
+local objNameCache = {}
+local objSpawnsCache = {}
+local itemNameCache = {}
+local itemDropNpcsCache = {}
+local itemDropObjsCache = {}
+local allQuestIDsCache = nil
+
+local function HasAnyData(tbl)
+  return type(tbl) == "table" and next(tbl) ~= nil
+end
+
+local function FindRawQuestTable()
+  local candidates = {
+    type(_G.QuestieDB) == "table" and _G.QuestieDB.questData or nil,
+    type(_G.QuestieDB) == "table" and _G.QuestieDB.QuestPointers or nil,
+    type(_G.QuestDB) == "table" and _G.QuestDB.questData or nil,
+    _G.QuestieQuestData,
+    _G.questData,
+  }
+  for _, tbl in ipairs(candidates) do
+    if HasAnyData(tbl) then
+      return tbl
+    end
+  end
+  return nil
+end
+
+function DB:Init()
+  local qdb = nil
+  local zdb = _G.ZoneDB
+
+  if _G.QuestieLoader then
+    local ok, imported = pcall(function() return _G.QuestieLoader:ImportModule("QuestieDB") end)
+    local okZ, importedZ = pcall(function() return _G.QuestieLoader:ImportModule("ZoneDB") end)
+    if ok and type(imported) == "table" then qdb = imported end
+    if okZ and type(importedZ) == "table" then zdb = importedZ end
+  end
+
+  if not qdb and type(_G.QuestieDB) == "table" then
+    qdb = _G.QuestieDB
+  end
+
+  if qdb then
+    if not HasAnyData(qdb.questData) and not HasAnyData(qdb.QuestPointers) and type(qdb.Initialize) == "function" then
+      pcall(qdb.Initialize, qdb)
+    end
+
+    if HasAnyData(qdb.questData) or HasAnyData(qdb.QuestPointers) or FindRawQuestTable() then
+      self.mode = "QUESTIEDB"
+      self.qdb = qdb
+      self.zdb = zdb or _G.ZoneDB
+      self.rawQuestData = (HasAnyData(qdb.questData) and qdb.questData) or FindRawQuestTable()
+      self.rawNpcData = (type(qdb.npcData) == "table" and qdb.npcData) or (type(_G.NpcDB) == "table" and _G.NpcDB.npcData) or _G.npcData
+      self.rawObjectData = (type(qdb.objectData) == "table" and qdb.objectData) or (type(_G.ObjectDB) == "table" and _G.ObjectDB.objectData) or _G.objectData
+      self.rawItemData = (type(qdb.itemData) == "table" and qdb.itemData) or (type(_G.ItemDB) == "table" and _G.ItemDB.itemData) or _G.itemData
+      return true
+    end
+  end
+
+  local rawQ = FindRawQuestTable()
+  if rawQ then
+    self.mode = "RAW_STATIC"
+    self.qdb = _G.QuestieDB or {}
+    self.zdb = zdb or _G.ZoneDB
+    self.rawQuestData = rawQ
+    self.rawNpcData = (type(_G.NpcDB) == "table" and _G.NpcDB.npcData) or _G.npcData
+    self.rawObjectData = (type(_G.ObjectDB) == "table" and _G.ObjectDB.objectData) or _G.objectData
+    self.rawItemData = (type(_G.ItemDB) == "table" and _G.ItemDB.itemData) or _G.itemData
+    return true
+  end
+
+  if type(_G.QuestDB) == "table" then
+    self.mode = "SPLIT"
+    self.QuestDB = _G.QuestDB
+    self.NpcDB = _G.NpcDB
+    self.ItemDB = _G.ItemDB
+    self.ZoneDB = _G.ZoneDB
+    return true
+  end
+
+  return false
+end
+
+local UIMAP_TO_AREA_FALLBACK = {
+  [1411] = 14, [1412] = 215, [1413] = 17, [1414] = 1414, [1415] = 1415,
+  [1416] = 36, [1417] = 45, [1418] = 3, [1419] = 4, [1420] = 85,
+  [1421] = 130, [1422] = 28, [1423] = 139, [1424] = 267, [1425] = 47,
+  [1426] = 1, [1427] = 51, [1428] = 46, [1429] = 12, [1430] = 41,
+  [1431] = 10, [1432] = 38, [1433] = 44, [1434] = 33, [1435] = 8,
+  [1436] = 40, [1437] = 11, [1438] = 141, [1439] = 148, [1440] = 331,
+  [1441] = 400, [1442] = 406, [1443] = 405, [1444] = 357, [1445] = 15,
+  [1446] = 440, [1447] = 16, [1448] = 361, [1449] = 490, [1450] = 493,
+  [1451] = 1377, [1452] = 618, [1453] = 1519, [1454] = 1637, [1455] = 1537,
+  [1456] = 1638, [1457] = 1657, [1458] = 1497,
+}
+
+local AREA_TO_UIMAP_FALLBACK = {}
+for mID, aID in pairs(UIMAP_TO_AREA_FALLBACK) do
+  AREA_TO_UIMAP_FALLBACK[aID] = mID
+end
+
+local CAPITAL_PARENT_ZONE = {
+  [1453] = 1429,
+  [1455] = 1426,
+  [1457] = 1438,
+  [1454] = 1411,
+  [1456] = 1412,
+  [1458] = 1420,
+}
+
+local CAPITAL_PARENT_AREA = {
+  [1519] = 12,
+  [1537] = 1,
+  [1657] = 141,
+  [1637] = 14,
+  [1638] = 215,
+  [1497] = 85,
+}
+
+local ZONE_NEIGHBORS = {
+  [12] = { 40, 10, 44, 1 },
+  [40] = { 12, 10, 33 },
+  [10] = { 12, 40, 44, 41, 33 },
+  [44] = { 12, 10, 46, 8 },
+  [33] = { 10, 40, 8 },
+  [41] = { 10, 8 },
+  [8] = { 41, 4, 44, 33 },
+  [4] = { 8 },
+  [46] = { 44, 51 },
+  [51] = { 46, 3, 1 },
+  [3] = { 51, 38 },
+  [1] = { 38, 12, 51 },
+  [38] = { 1, 11, 3 },
+  [11] = { 38, 45 },
+  [45] = { 11, 267, 47 },
+  [267] = { 45, 36, 130 },
+  [36] = { 267, 130, 85, 28 },
+  [130] = { 85, 267, 36 },
+  [85] = { 130, 28, 36 },
+  [28] = { 85, 139, 36 },
+  [139] = { 28, 47 },
+  [47] = { 45, 139 },
+  [14] = { 17, 16 },
+  [215] = { 17 },
+  [17] = { 14, 215, 331, 406, 400, 15 },
+  [141] = { 148 },
+  [148] = { 141, 331, 361 },
+  [331] = { 148, 17, 406, 361, 16 },
+  [406] = { 331, 17, 405 },
+  [405] = { 406, 357 },
+  [357] = { 405, 400 },
+  [400] = { 17, 357, 440 },
+  [15] = { 17, 440 },
+  [440] = { 400, 490, 15 },
+  [490] = { 440, 1377 },
+  [1377] = { 490 },
+  [16] = { 14, 331, 618 },
+  [361] = { 148, 331, 493, 618 },
+  [493] = { 361, 618 },
+  [618] = { 361, 493, 16 },
+}
+
+function DB:GetAreaID(uiMapID)
+  if not uiMapID then return 0 end
+  local z = self.zdb or self.ZoneDB or _G.ZoneDB
+  if type(z) == "table" then
+    if type(z.GetAreaIdByUiMapId) == "function" then
+      local ok, id = pcall(z.GetAreaIdByUiMapId, z, uiMapID)
+      if ok and id and id > 0 then return id end
+    end
+    if type(z.uiMapIdToAreaId) == "table" and z.uiMapIdToAreaId[uiMapID] then
+      return z.uiMapIdToAreaId[uiMapID]
+    end
+    if type(z.areaIdToUiMapId) == "table" then
+      for aID, mID in pairs(z.areaIdToUiMapId) do
+        if mID == uiMapID then
+          return aID
+        end
+      end
+    end
+  end
+  return UIMAP_TO_AREA_FALLBACK[uiMapID] or uiMapID
+end
+
+function DB:GetUiMapID(areaID)
+  if not areaID or areaID <= 0 then return nil end
+  local z = self.zdb or self.ZoneDB or _G.ZoneDB
+  if type(z) == "table" then
+    if type(z.GetUiMapIdByAreaId) == "function" then
+      local ok, id = pcall(z.GetUiMapIdByAreaId, z, areaID)
+      if ok and id and id > 0 then return id end
+    end
+    if type(z.areaIdToUiMapId) == "table" and z.areaIdToUiMapId[areaID] then
+      return z.areaIdToUiMapId[areaID]
+    end
+    if type(z.uiMapIdToAreaId) == "table" then
+      for mID, aID in pairs(z.uiMapIdToAreaId) do
+        if aID == areaID then
+          return mID
+        end
+      end
+    end
+  end
+  return AREA_TO_UIMAP_FALLBACK[areaID]
+end
+
+function DB:ResolveZoneHierarchy(rawUiMapID)
+  if not rawUiMapID then
+    local fallbackName = GetRealZoneText() or "Current Zone"
+    return {
+      primaryAreaID = 0,
+      primaryUiMapID = nil,
+      primaryZoneName = fallbackName,
+      parentAreaID = nil,
+      parentUiMapID = nil,
+      parentZoneName = nil,
+      isSubzoneOrCapital = false,
+      displayZoneName = fallbackName,
+    }
+  end
+
+  local rawAreaID = self:GetAreaID(rawUiMapID)
+  local rawInfo = (C_Map and C_Map.GetMapInfo) and C_Map.GetMapInfo(rawUiMapID)
+  local rawName = (rawInfo and rawInfo.name) or GetRealZoneText() or "Current Zone"
+
+  if CAPITAL_PARENT_ZONE[rawUiMapID] or CAPITAL_PARENT_AREA[rawAreaID] then
+    local parentMapID = CAPITAL_PARENT_ZONE[rawUiMapID] or self:GetUiMapID(CAPITAL_PARENT_AREA[rawAreaID])
+    local parentAreaID = CAPITAL_PARENT_AREA[rawAreaID] or (parentMapID and self:GetAreaID(parentMapID)) or 0
+    local parentName = self:GetZoneDisplayName(parentAreaID, parentMapID)
+    return {
+      primaryAreaID = rawAreaID,
+      primaryUiMapID = rawUiMapID,
+      primaryZoneName = rawName,
+      parentAreaID = parentAreaID,
+      parentUiMapID = parentMapID,
+      parentZoneName = parentName,
+      isSubzoneOrCapital = true,
+      displayZoneName = rawName,
+    }
+  end
+
+  if rawInfo and (rawInfo.mapType == 4 or rawInfo.mapType == 5 or rawInfo.mapType == 6) and rawInfo.parentMapID and rawInfo.parentMapID > 0 then
+    local parentMapID = rawInfo.parentMapID
+    local guard = 0
+    while parentMapID and guard < 6 do
+      guard = guard + 1
+      local pInfo = C_Map.GetMapInfo(parentMapID)
+      if not pInfo then break end
+      if pInfo.mapType == 3 or not pInfo.parentMapID or pInfo.parentMapID <= 0 then
+        break
+      end
+      parentMapID = pInfo.parentMapID
+    end
+    local parentAreaID = self:GetAreaID(parentMapID)
+    local parentName = self:GetZoneDisplayName(parentAreaID, parentMapID)
+    local subZoneText = GetSubZoneText and GetSubZoneText()
+    local subLabel = (subZoneText and subZoneText ~= "") and subZoneText or rawName
+    return {
+      primaryAreaID = rawAreaID,
+      primaryUiMapID = rawUiMapID,
+      primaryZoneName = subLabel,
+      parentAreaID = parentAreaID,
+      parentUiMapID = parentMapID,
+      parentZoneName = parentName,
+      isSubzoneOrCapital = true,
+      displayZoneName = subLabel,
+    }
+  end
+
+  local subZoneText = GetSubZoneText and GetSubZoneText()
+  local subAreaID = nil
+  if subZoneText and subZoneText ~= "" and subZoneText ~= rawName then
+    local z = self.zdb or self.ZoneDB or _G.ZoneDB
+    if type(z) == "table" and type(z.areaIdToName) == "table" then
+      for aID, aName in pairs(z.areaIdToName) do
+        if aName == subZoneText then
+          subAreaID = aID
+          break
+        end
+      end
+    end
+  end
+
+  if subAreaID and subAreaID > 0 and subAreaID ~= rawAreaID then
+    return {
+      primaryAreaID = subAreaID,
+      primaryUiMapID = rawUiMapID,
+      primaryZoneName = subZoneText,
+      parentAreaID = rawAreaID,
+      parentUiMapID = rawUiMapID,
+      parentZoneName = rawName,
+      isSubzoneOrCapital = true,
+      displayZoneName = rawName,
+    }
+  end
+
+  return {
+    primaryAreaID = rawAreaID,
+    primaryUiMapID = rawUiMapID,
+    primaryZoneName = rawName,
+    parentAreaID = nil,
+    parentUiMapID = nil,
+    parentZoneName = nil,
+    isSubzoneOrCapital = false,
+    displayZoneName = rawName,
+  }
+end
+
+function DB:GetZoneDisplayName(areaID, uiMapID)
+  local mID = uiMapID or self:GetUiMapID(areaID)
+  if mID and C_Map and C_Map.GetMapInfo then
+    local info = C_Map.GetMapInfo(mID)
+    if info and info.name and info.name ~= "" then
+      return info.name
+    end
+  end
+  if areaID and C_Map and C_Map.GetAreaInfo then
+    local ok, name = pcall(C_Map.GetAreaInfo, areaID)
+    if ok and name and name ~= "" then
+      return name
+    end
+  end
+  return "Zone #" .. tostring(areaID or mID or 0)
+end
+
+function DB:GetNearestZoneHops(startAreaID, maxHops)
+  local ordered = {}
+  if not startAreaID or startAreaID <= 0 then
+    return ordered
+  end
+  local visited = { [startAreaID] = true }
+  local queue = { { areaID = startAreaID, hop = 0 } }
+  local head = 1
+
+  while head <= #queue do
+    local cur = queue[head]
+    head = head + 1
+    if cur.hop > 0 then
+      ordered[#ordered + 1] = {
+        areaID = cur.areaID,
+        uiMapID = self:GetUiMapID(cur.areaID),
+        hop = cur.hop,
+      }
+    end
+    if cur.hop < (maxHops or 3) then
+      local neighbors = ZONE_NEIGHBORS[cur.areaID]
+      if type(neighbors) == "table" then
+        for _, nAreaID in ipairs(neighbors) do
+          if not visited[nAreaID] then
+            visited[nAreaID] = true
+            queue[#queue + 1] = { areaID = nAreaID, hop = cur.hop + 1 }
+          end
+        end
+      end
+    end
+  end
+
+  return ordered
+end
+
+function DB:GetAllQuestIDs()
+  if allQuestIDsCache and #allQuestIDsCache > 0 then
+    return allQuestIDsCache
+  end
+  if not self.mode then
+    self:Init()
+  end
+
+  local ids = {}
+  local seen = {}
+  local function addFromTable(tbl)
+    if type(tbl) ~= "table" then return end
+    for id in pairs(tbl) do
+      if type(id) == "number" and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
+  end
+
+  if type(self.qdb) == "table" then
+    addFromTable(self.qdb.QuestPointers)
+    addFromTable(self.qdb.questData)
+    addFromTable(self.qdb.questDataOverrides)
+  end
+  addFromTable(self.rawQuestData)
+
+  if #ids == 0 and type(_G.QuestieDB) == "table" then
+    addFromTable(_G.QuestieDB.QuestPointers)
+    addFromTable(_G.QuestieDB.questData)
+  end
+
+  if #ids == 0 and type(self.QuestDB) == "table" then
+    addFromTable(self.QuestDB.questData)
+    if #ids == 0 and type(self.QuestDB.AllIds) == "function" then
+      local ok, res = pcall(self.QuestDB.AllIds)
+      if ok and type(res) == "table" then
+        for k, v in pairs(res) do
+          local qid = (type(v) == "number") and v or k
+          if type(qid) == "number" and not seen[qid] then
+            seen[qid] = true
+            ids[#ids + 1] = qid
+          end
+        end
+      end
+    end
+  end
+
+  if #ids > 0 then
+    allQuestIDsCache = ids
+  end
+  return ids
+end
+
+function DB:IsQuestFlaggedUnavailableOrSeasonal(questID, q)
+  local isSeasonalFlag = (type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0)
+  if isSeasonalFlag and TheFlowDB and TheFlowDB.showSeasonalQuests == false then
+    return true
+  end
+  if type(self.qdb) == "table" and type(self.qdb.autoBlacklist) == "table" and self.qdb.autoBlacklist[questID] then
+    if not isSeasonalFlag or (TheFlowDB and TheFlowDB.showSeasonalQuests == false) then
+      return true
+    end
+  end
+  if type(_G.Questie) == "table" and type(_G.Questie.db) == "table" then
+    local charDB = _G.Questie.db.char
+    local globalDB = _G.Questie.db.global
+    if type(charDB) == "table" and type(charDB.hidden) == "table" and charDB.hidden[questID] then
+      return true
+    end
+    if type(globalDB) == "table" and type(globalDB.hidden) == "table" and globalDB.hidden[questID] then
+      return true
+    end
+  end
+  return false
+end
+
+local function NormalizeRawQuestRecord(questID, raw)
+  if type(raw) ~= "table" then return nil end
+  local name = raw.name or raw[1]
+  if not name or name == "" then return nil end
+  return {
+    id = questID,
+    name = name,
+    level = raw.questLevel or raw[5] or 0,
+    reqLevel = raw.requiredLevel or raw[4] or 0,
+    zoneOrSort = raw.zoneOrSort or raw[17],
+    objectives = raw.objectives or raw[10],
+    objectivesText = raw.objectivesText or raw[8],
+    startedBy = raw.startedBy or raw[2],
+    finishedBy = raw.finishedBy or raw[3],
+    preQuestSingle = raw.preQuestSingle or raw[12],
+    preQuestGroup = raw.preQuestGroup or raw[13],
+    nextQuestInChain = raw.nextQuestInChain or raw[15],
+    parentQuest = raw.parentQuest or raw[21],
+    childQuests = raw.childQuests or raw[22],
+    requiredRaces = raw.requiredRaces or raw[6],
+    requiredClasses = raw.requiredClasses or raw[7],
+    requiredSkill = raw.requiredSkill or raw[18],
+    requiredMinRep = raw.requiredMinRep or raw[19],
+    exclusiveTo = raw.exclusiveTo or raw[14],
+    specialFlags = raw.specialFlags or raw[24] or 0,
+    questFlags = raw.questFlags or raw[23] or 0,
+    questType = raw.questType or raw.type or raw[25] or 0,
+    sourceItemId = raw.sourceItemId or raw[11],
+    requiredSourceItems = raw.requiredSourceItems or raw[16],
+    extraObjectives = raw.extraObjectives or raw[26],
+  }
+end
+
+local persistentQuestCache = {}
+
+function DB:GetQuest(questID)
+  if persistentQuestCache[questID] then
+    return persistentQuestCache[questID]
+  end
+  if not self.mode then
+    self:Init()
+  end
+
+  local result = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.GetQuest) == "function" then
+      local ok, res = pcall(self.qdb.GetQuest, questID)
+      if ok and type(res) == "table" and res.name then
+        result = NormalizeRawQuestRecord(questID, res)
+      else
+        ok, res = pcall(self.qdb.GetQuest, self.qdb, questID)
+        if ok and type(res) == "table" and res.name then
+          result = NormalizeRawQuestRecord(questID, res)
+        end
+      end
+    end
+
+    if not result and type(self.qdb.QueryQuestSingle) == "function" then
+      local okName, name = pcall(self.qdb.QueryQuestSingle, questID, "name")
+      if okName and name then
+        local function qf(field)
+          local ok, val = pcall(self.qdb.QueryQuestSingle, questID, field)
+          return ok and val or nil
+        end
+        result = {
+          id = questID,
+          name = name,
+          level = qf("questLevel") or 0,
+          reqLevel = qf("requiredLevel") or 0,
+          zoneOrSort = qf("zoneOrSort"),
+          objectives = qf("objectives"),
+          objectivesText = qf("objectivesText"),
+          startedBy = qf("startedBy"),
+          finishedBy = qf("finishedBy"),
+          preQuestSingle = qf("preQuestSingle"),
+          preQuestGroup = qf("preQuestGroup"),
+          nextQuestInChain = qf("nextQuestInChain"),
+          parentQuest = qf("parentQuest"),
+          childQuests = qf("childQuests"),
+          requiredRaces = qf("requiredRaces"),
+          requiredClasses = qf("requiredClasses"),
+          requiredSkill = qf("requiredSkill"),
+          requiredMinRep = qf("requiredMinRep"),
+          exclusiveTo = qf("exclusiveTo"),
+          specialFlags = qf("specialFlags") or 0,
+          questFlags = qf("questFlags") or 0,
+          questType = qf("questType") or qf("type") or 0,
+          sourceItemId = qf("sourceItemId"),
+          requiredSourceItems = qf("requiredSourceItems"),
+          extraObjectives = qf("extraObjectives"),
+        }
+      end
+    end
+
+    if not result and type(self.qdb.questData) == "table" and type(self.qdb.questData[questID]) == "table" then
+      result = NormalizeRawQuestRecord(questID, self.qdb.questData[questID])
+    end
+  end
+
+  if not result and type(self.rawQuestData) == "table" and type(self.rawQuestData[questID]) == "table" then
+    result = NormalizeRawQuestRecord(questID, self.rawQuestData[questID])
+  end
+
+  if not result and self.mode == "SPLIT" and type(self.QuestDB) == "table" then
+    local name = self.QuestDB.name and self.QuestDB.name(questID)
+    if name then
+      result = {
+        id = questID,
+        name = name,
+        level = (self.QuestDB.questLevel and self.QuestDB.questLevel(questID)) or 0,
+        reqLevel = (self.QuestDB.requiredLevel and self.QuestDB.requiredLevel(questID)) or 0,
+        zoneOrSort = self.QuestDB.zoneOrSort and self.QuestDB.zoneOrSort(questID),
+        objectives = self.QuestDB.objectives and self.QuestDB.objectives(questID),
+        objectivesText = self.QuestDB.objectivesText and self.QuestDB.objectivesText(questID),
+        startedBy = self.QuestDB.startedBy and self.QuestDB.startedBy(questID),
+        finishedBy = self.QuestDB.finishedBy and self.QuestDB.finishedBy(questID),
+        preQuestSingle = self.QuestDB.preQuestSingle and self.QuestDB.preQuestSingle(questID),
+        preQuestGroup = self.QuestDB.preQuestGroup and self.QuestDB.preQuestGroup(questID),
+        nextQuestInChain = self.QuestDB.nextQuestInChain and self.QuestDB.nextQuestInChain(questID),
+        parentQuest = self.QuestDB.parentQuest and self.QuestDB.parentQuest(questID),
+        childQuests = self.QuestDB.childQuests and self.QuestDB.childQuests(questID),
+        requiredRaces = self.QuestDB.requiredRaces and self.QuestDB.requiredRaces(questID),
+        requiredClasses = self.QuestDB.requiredClasses and self.QuestDB.requiredClasses(questID),
+        requiredSkill = self.QuestDB.requiredSkill and self.QuestDB.requiredSkill(questID),
+        requiredMinRep = self.QuestDB.requiredMinRep and self.QuestDB.requiredMinRep(questID),
+        exclusiveTo = self.QuestDB.exclusiveTo and self.QuestDB.exclusiveTo(questID),
+        specialFlags = (self.QuestDB.specialFlags and self.QuestDB.specialFlags(questID)) or 0,
+        questFlags = (self.QuestDB.questFlags and self.QuestDB.questFlags(questID)) or 0,
+        questType = (self.QuestDB.type and self.QuestDB.type(questID)) or 0,
+        sourceItemId = self.QuestDB.sourceItemId and self.QuestDB.sourceItemId(questID),
+        requiredSourceItems = self.QuestDB.requiredSourceItems and self.QuestDB.requiredSourceItems(questID),
+        extraObjectives = self.QuestDB.extraObjectives and self.QuestDB.extraObjectives(questID),
+      }
+    end
+  end
+
+  if result then
+    persistentQuestCache[questID] = result
+  end
+  return result
+end
+
+function DB:GetNpcName(npcID)
+  if npcNameCache[npcID] then return npcNameCache[npcID] end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryNPCSingle) == "function" then
+      local ok, name = pcall(self.qdb.QueryNPCSingle, npcID, "name")
+      if ok and name then res = name end
+    elseif type(self.qdb.GetNPC) == "function" then
+      local ok, npc = pcall(self.qdb.GetNPC, npcID)
+      if ok and type(npc) == "table" and npc.name then res = npc.name end
+    end
+  end
+  if not res and type(self.rawNpcData) == "table" and type(self.rawNpcData[npcID]) == "table" then
+    local r = self.rawNpcData[npcID]
+    res = r.name or r[1]
+  end
+  if not res and self.mode == "SPLIT" and self.NpcDB and self.NpcDB.name then
+    res = self.NpcDB.name(npcID)
+  end
+  res = res or ("NPC #" .. npcID)
+  npcNameCache[npcID] = res
+  return res
+end
+
+function DB:GetNpcFaction(npcID)
+  local cached = npcFactionCache[npcID]
+  if cached ~= nil then
+    return cached ~= false and cached or nil
+  end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryNPCSingle) == "function" then
+      local ok, fac = pcall(self.qdb.QueryNPCSingle, npcID, "friendlyToFaction")
+      if ok and type(fac) == "string" then res = fac end
+    elseif type(self.qdb.GetNPC) == "function" then
+      local ok, npc = pcall(self.qdb.GetNPC, npcID)
+      if ok and type(npc) == "table" and type(npc.friendlyToFaction) == "string" then
+        res = npc.friendlyToFaction
+      end
+    end
+  end
+  if not res and type(self.rawNpcData) == "table" and type(self.rawNpcData[npcID]) == "table" then
+    local r = self.rawNpcData[npcID]
+    local fac = r.friendlyToFaction or r[14] or r[10]
+    if type(fac) == "string" then res = fac end
+  end
+  if not res and self.mode == "SPLIT" and self.NpcDB and self.NpcDB.friendlyToFaction then
+    res = self.NpcDB.friendlyToFaction(npcID)
+  end
+  npcFactionCache[npcID] = res or false
+  return res
+end
+
+function DB:GetNpcSpawns(npcID)
+  local cached = npcSpawnsCache[npcID]
+  if cached ~= nil then
+    return cached ~= false and cached or nil
+  end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryNPCSingle) == "function" then
+      local ok, spawns = pcall(self.qdb.QueryNPCSingle, npcID, "spawns")
+      if ok and type(spawns) == "table" then res = spawns end
+    elseif type(self.qdb.GetNPC) == "function" then
+      local ok, npc = pcall(self.qdb.GetNPC, npcID)
+      if ok and type(npc) == "table" and npc.spawns then res = npc.spawns end
+    end
+  end
+  if not res and type(self.rawNpcData) == "table" and type(self.rawNpcData[npcID]) == "table" then
+    local r = self.rawNpcData[npcID]
+    local sp = r.spawns or r[9] or r[7]
+    if type(sp) == "table" then res = sp end
+  end
+  if not res and self.mode == "SPLIT" and self.NpcDB and self.NpcDB.spawns then
+    res = self.NpcDB.spawns(npcID)
+  end
+  npcSpawnsCache[npcID] = res or false
+  return res
+end
+
+function DB:GetObjectName(objID)
+  if objNameCache[objID] then return objNameCache[objID] end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryObjectSingle) == "function" then
+      local ok, name = pcall(self.qdb.QueryObjectSingle, objID, "name")
+      if ok and name then res = name end
+    elseif type(self.qdb.GetObject) == "function" then
+      local ok, obj = pcall(self.qdb.GetObject, objID)
+      if ok and type(obj) == "table" and obj.name then res = obj.name end
+    end
+  end
+  if not res and type(self.rawObjectData) == "table" and type(self.rawObjectData[objID]) == "table" then
+    local r = self.rawObjectData[objID]
+    res = r.name or r[1]
+  end
+  if not res and self.mode == "SPLIT" and _G.ObjectDB and _G.ObjectDB.name then
+    res = _G.ObjectDB.name(objID)
+  end
+  res = res or ("Object #" .. objID)
+  objNameCache[objID] = res
+  return res
+end
+
+function DB:GetObjectSpawns(objID)
+  local cached = objSpawnsCache[objID]
+  if cached ~= nil then
+    return cached ~= false and cached or nil
+  end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryObjectSingle) == "function" then
+      local ok, spawns = pcall(self.qdb.QueryObjectSingle, objID, "spawns")
+      if ok and type(spawns) == "table" then res = spawns end
+    elseif type(self.qdb.GetObject) == "function" then
+      local ok, obj = pcall(self.qdb.GetObject, objID)
+      if ok and type(obj) == "table" and obj.spawns then res = obj.spawns end
+    end
+  end
+  if not res and type(self.rawObjectData) == "table" and type(self.rawObjectData[objID]) == "table" then
+    local r = self.rawObjectData[objID]
+    local sp = r.spawns or r[4]
+    if type(sp) == "table" then res = sp end
+  end
+  if not res and self.mode == "SPLIT" and _G.ObjectDB and _G.ObjectDB.spawns then
+    res = _G.ObjectDB.spawns(objID)
+  end
+  objSpawnsCache[objID] = res or false
+  return res
+end
+
+function DB:GetItemName(itemID)
+  if itemNameCache[itemID] then return itemNameCache[itemID] end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryItemSingle) == "function" then
+      local ok, name = pcall(self.qdb.QueryItemSingle, itemID, "name")
+      if ok and name then res = name end
+    elseif type(self.qdb.GetItem) == "function" then
+      local ok, item = pcall(self.qdb.GetItem, itemID)
+      if ok and type(item) == "table" and item.name then res = item.name end
+    end
+  end
+  if not res and type(self.rawItemData) == "table" and type(self.rawItemData[itemID]) == "table" then
+    local r = self.rawItemData[itemID]
+    res = r.name or r[1]
+  end
+  if not res and self.mode == "SPLIT" and self.ItemDB and self.ItemDB.name then
+    res = self.ItemDB.name(itemID)
+  end
+  res = res or ("Item #" .. itemID)
+  itemNameCache[itemID] = res
+  return res
+end
+
+function DB:GetItemDropNpcs(itemID)
+  local cached = itemDropNpcsCache[itemID]
+  if cached ~= nil then
+    return cached ~= false and cached or nil
+  end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryItemSingle) == "function" then
+      local ok, drops = pcall(self.qdb.QueryItemSingle, itemID, "npcDrops")
+      if ok and type(drops) == "table" then res = drops end
+    elseif type(self.qdb.GetItem) == "function" then
+      local ok, item = pcall(self.qdb.GetItem, itemID)
+      if ok and type(item) == "table" and item.npcDrops then res = item.npcDrops end
+    end
+  end
+  if not res and type(self.rawItemData) == "table" and type(self.rawItemData[itemID]) == "table" then
+    local r = self.rawItemData[itemID]
+    local d = r.npcDrops or r[3]
+    if type(d) == "table" then res = d end
+  end
+  if not res and self.mode == "SPLIT" and self.ItemDB and self.ItemDB.npcDrops then
+    res = self.ItemDB.npcDrops(itemID)
+  end
+  itemDropNpcsCache[itemID] = res or false
+  return res
+end
+
+function DB:GetItemObjectDrops(itemID)
+  local cached = itemDropObjsCache[itemID]
+  if cached ~= nil then
+    return cached ~= false and cached or nil
+  end
+  local res = nil
+  if type(self.qdb) == "table" then
+    if type(self.qdb.QueryItemSingle) == "function" then
+      local ok, drops = pcall(self.qdb.QueryItemSingle, itemID, "objectDrops")
+      if ok and type(drops) == "table" then res = drops end
+    elseif type(self.qdb.GetItem) == "function" then
+      local ok, item = pcall(self.qdb.GetItem, itemID)
+      if ok and type(item) == "table" and item.objectDrops then res = item.objectDrops end
+    end
+  end
+  if not res and type(self.rawItemData) == "table" and type(self.rawItemData[itemID]) == "table" then
+    local r = self.rawItemData[itemID]
+    local d = r.objectDrops or r[4]
+    if type(d) == "table" then res = d end
+  end
+  itemDropObjsCache[itemID] = res or false
+  return res
+end
+
+local _, playerClass = UnitClass("player")
+local playerFaction = UnitFactionGroup("player")
+
+local CLASS_BITS = {
+  WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8, PRIEST = 16,
+  SHAMAN = 64, MAGE = 128, WARLOCK = 256, DRUID = 1024,
+}
+local ALLIANCE_RACE_MASK = 77
+local HORDE_RACE_MASK = 178
+
+local PROFESSION_SKILL_NAMES = {
+  [129] = { "First Aid", "Первая помощь" },
+  [164] = { "Blacksmithing", "Кузнечное дело" },
+  [165] = { "Leatherworking", "Кожевничество" },
+  [171] = { "Alchemy", "Алхимия" },
+  [182] = { "Herbalism", "Травничество" },
+  [185] = { "Cooking", "Кулинария" },
+  [186] = { "Mining", "Горное дело" },
+  [197] = { "Tailoring", "Портняжное дело" },
+  [202] = { "Engineering", "Инженерное дело" },
+  [333] = { "Enchanting", "Наложение чар" },
+  [356] = { "Fishing", "Рыбная ловля" },
+  [393] = { "Skinning", "Снятие шкур" },
+  [755] = { "Jewelcrafting", "Ювелирное дело" },
+  [773] = { "Inscription", "Начертание" },
+}
+
+local function PlayerHasRequiredProfessionSkill(skillID, reqRank)
+  if not skillID or skillID <= 0 then return true end
+  local minRank = (type(reqRank) == "number" and reqRank > 0) and reqRank or 1
+  local expectedNames = PROFESSION_SKILL_NAMES[skillID]
+
+  if GetProfessions and GetProfessionInfo then
+    local profs = { GetProfessions() }
+    for _, pIdx in ipairs(profs) do
+      if pIdx then
+        local name, _, rank, _, _, _, profSkillID = GetProfessionInfo(pIdx)
+        if profSkillID == skillID and (rank or 0) >= minRank then
+          return true
+        end
+        if expectedNames and name then
+          for _, expName in ipairs(expectedNames) do
+            if name == expName and (rank or 0) >= minRank then
+              return true
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if GetNumSkillLines and GetSkillLineInfo then
+    for i = 1, GetNumSkillLines() do
+      local skillName, isHeader, _, skillRank = GetSkillLineInfo(i)
+      if not isHeader and skillName and (skillRank or 0) > 0 then
+        if expectedNames then
+          for _, expName in ipairs(expectedNames) do
+            if skillName == expName and (skillRank or 0) >= minRank then
+              return true
+            end
+          end
+        elseif (skillRank or 0) >= minRank then
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+local function IsNpcFriendlyToPlayer(npcID)
+  local fac = DB:GetNpcFaction(npcID)
+  if not fac or fac == "" or fac == "AH" then
+    return true
+  end
+  if playerFaction == "Alliance" then
+    return fac:find("A") ~= nil
+  elseif playerFaction == "Horde" then
+    return fac:find("H") ~= nil
+  end
+  return true
+end
+
+local function GetEffectiveRequiredLevel(q)
+  if type(q.reqLevel) == "number" and q.reqLevel > 0 then
+    return q.reqLevel
+  end
+  if type(q.level) == "number" and q.level > 0 then
+    return math.max(1, q.level - 4)
+  end
+  return 1
+end
+
+local function IsQuestRepeatable(q)
+  if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 1) ~= 0 then
+    return true
+  end
+  if type(q.questFlags) == "number" and (bit.band(q.questFlags, 4096) ~= 0 or bit.band(q.questFlags, 32768) ~= 0) then
+    return true
+  end
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.frequency) == "number" and activeEntry.frequency > 0 then
+    return true
+  end
+  return false
+end
+
+local ELITE_OR_GROUP_QUEST_TYPES = {
+  [1] = true, [62] = true, [81] = true, [85] = true, [88] = true, [89] = true,
+}
+
+local function IsQuestEliteOrGroup(q)
+  if type(q.questType) == "number" and ELITE_OR_GROUP_QUEST_TYPES[q.questType] then
+    return true
+  end
+  if type(q.questFlags) == "number" and bit.band(q.questFlags, 4) ~= 0 then
+    return true
+  end
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.questTag) == "string" then
+    local tagLower = string.lower(activeEntry.questTag)
+    if tagLower:find("group") or tagLower:find("elite") or tagLower:find("dungeon") or tagLower:find("raid")
+      or tagLower:find("групп") or tagLower:find("элит") or tagLower:find("подземел") or tagLower:find("рейд") then
+      return true
+    end
+  end
+  return false
+end
+
+local function IsQuestPvP(q)
+  if type(q.questType) == "number" and (q.questType == 2 or q.questType == 41) then
+    return true
+  end
+  if type(q.questFlags) == "number" and bit.band(q.questFlags, 2048) ~= 0 then
+    return true
+  end
+  if type(q.zoneOrSort) == "number" and PVP_SORT_OR_ZONE_IDS[q.zoneOrSort] then
+    return true
+  end
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.questTag) == "string" then
+    local tagLower = string.lower(activeEntry.questTag)
+    if tagLower:find("pvp") or tagLower:find("пвп") or tagLower:find("jcj") then
+      return true
+    end
+  end
+  if type(DB.qdb) == "table" and type(DB.qdb.IsPvPQuest) == "function" then
+    local ok, res = pcall(DB.qdb.IsPvPQuest, q.id)
+    if ok and res then return true end
+  end
+  return false
+end
+
+local function IsQuestEvent(q)
+  if type(q.zoneOrSort) == "number" and not PROFESSION_QUEST_SORT_IDS[q.zoneOrSort]
+    and (EVENT_AND_SEASONAL_SORT_IDS[q.zoneOrSort] or q.zoneOrSort <= -364) then
+    return true
+  end
+  return false
+end
+
+local function IsQuestSeasonal(q)
+  if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0 then return true end
+  if type(q.zoneOrSort) == "number" and (q.zoneOrSort == -22 or q.zoneOrSort <= -364) then return true end
+  return false
+end
+
+local function IsQuestClassSpecific(q)
+  if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
+    return true
+  end
+  if type(q.zoneOrSort) == "number" and CLASS_QUEST_SORT_IDS[q.zoneOrSort] then
+    return true
+  end
+  return false
+end
+
+local function IsQuestProfession(q)
+  if type(q.zoneOrSort) == "number" and PROFESSION_QUEST_SORT_IDS[q.zoneOrSort] then
+    return true
+  end
+  local rs = q.requiredSkill
+  local skillID = (type(rs) == "table") and rs[1] or rs
+  if type(skillID) == "number" and skillID > 0 and PROFESSION_SKILL_NAMES[skillID] then
+    return true
+  end
+  return false
+end
+
+local function MatchesQuestTypeSettings(q)
+  local isPvp = IsQuestPvP(q)
+  local isRepeatable = IsQuestRepeatable(q)
+  local isElite = IsQuestEliteOrGroup(q)
+  local isGrey = IsQuestGrey(q.level)
+  local isOrange = IsQuestOrange(q.level)
+  local isRed = IsQuestRed(q.level)
+  local isClass = IsQuestClassSpecific(q)
+  local isProfession = IsQuestProfession(q)
+  local isEvent = IsQuestEvent(q)
+  local isSeasonal = IsQuestSeasonal(q)
+  local isRegular = (not isEvent) and (not isSeasonal) and (not isPvp) and (not isRepeatable)
+    and (not isElite) and (not isGrey) and (not isOrange) and (not isRed) and (not isClass) and (not isProfession)
+
+  if isEvent and TheFlowDB.showEventQuests == false then return false end
+  if isSeasonal and TheFlowDB.showSeasonalQuests == false then return false end
+  if isPvp and TheFlowDB.showPvpQuests == false then return false end
+  if isRepeatable and TheFlowDB.showRepeatableQuests == false then return false end
+  if isElite and TheFlowDB.showEliteQuests == false then return false end
+  if isGrey and TheFlowDB.showGreyQuests == false then return false end
+  if isOrange and TheFlowDB.showOrangeQuests == false then return false end
+  if isRed and TheFlowDB.showRedQuests == false then return false end
+  if isClass and TheFlowDB.showClassQuests == false then return false end
+  if isProfession and TheFlowDB.showProfessionQuests == false then return false end
+  if isRegular and TheFlowDB.showRegularQuests == false then return false end
+  return true
+end
+
+local function ArePrerequisitesSatisfied(q, allowReturningPreQuests)
+  if type(q.parentQuest) == "number" and q.parentQuest > 0 then
+    if not IsQuestCompleted(q.parentQuest) and not IsQuestActive(q.parentQuest) then
+      return false
+    end
+  end
+
+  if type(q.preQuestSingle) == "table" and #q.preQuestSingle > 0 then
+    local anySatisfied = false
+    for _, preID in ipairs(q.preQuestSingle) do
+      if IsQuestCompleted(preID) then
+        anySatisfied = true
+      elseif IsQuestActive(preID) then
+        if allowReturningPreQuests and IsQuestReadyToTurnIn(preID) then
+          anySatisfied = true
+        else
+          return false
+        end
+      end
+    end
+    if not anySatisfied then
+      return false
+    end
+  end
+
+  if type(q.preQuestGroup) == "table" and #q.preQuestGroup > 0 then
+    for _, preID in ipairs(q.preQuestGroup) do
+      local done = IsQuestCompleted(preID) or (allowReturningPreQuests and IsQuestReadyToTurnIn(preID))
+      if not done then
+        return false
+      end
+    end
+  end
+
+  if type(q.nextQuestInChain) == "number" and q.nextQuestInChain > 0 then
+    if IsQuestCompleted(q.nextQuestInChain) or IsQuestActive(q.nextQuestInChain) then
+      return false
+    end
+  end
+
+  return true
+end
+
+local function IsQuestEligible(q, allowReturningPreQuests)
+  if IsQuestCompleted(q.id) then return false end
+
+  if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then
+    return false
+  end
+
+  local isActive = IsQuestActive(q.id)
+  local playerLevel = UnitLevel("player") or 1
+
+  if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
+    local bitMask = CLASS_BITS[playerClass] or 0
+    if bit.band(q.requiredClasses, bitMask) == 0 then return false end
+  end
+
+  if type(q.requiredRaces) == "number" and q.requiredRaces > 0 then
+    local factionMask = (playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK
+    if bit.band(q.requiredRaces, factionMask) == 0 then return false end
+  end
+
+  -- Apply settings toggles to quests in ALL states (active, untracked/available, chain)
+  if not MatchesQuestTypeSettings(q) then return false end
+
+  if not isActive then
+    if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
+      return false
+    end
+
+    if type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" and #q.startedBy[1] > 0 then
+      local anyFriendly = false
+      for _, npcID in ipairs(q.startedBy[1]) do
+        if IsNpcFriendlyToPlayer(npcID) then
+          anyFriendly = true
+          break
+        end
+      end
+      if not anyFriendly then
+        return false
+      end
+    end
+
+    local effReq = GetEffectiveRequiredLevel(q)
+    if effReq > playerLevel then
+      return false
+    end
+    if type(q.level) == "number" and q.level >= 60 and (type(q.reqLevel) ~= "number" or q.reqLevel <= 1) and playerLevel < 55 then
+      return false
+    end
+
+    if q.requiredSkill then
+      local reqSkillID = (type(q.requiredSkill) == "table") and q.requiredSkill[1] or q.requiredSkill
+      local reqSkillVal = (type(q.requiredSkill) == "table" and tonumber(q.requiredSkill[2])) or 1
+      if type(reqSkillID) == "number" and reqSkillID > 0 then
+        if not PlayerHasRequiredProfessionSkill(reqSkillID, reqSkillVal) then
+          return false
+        end
+      end
+    end
+  end
+
+  if type(q.exclusiveTo) == "table" then
+    for _, exID in ipairs(q.exclusiveTo) do
+      if IsQuestCompleted(exID) or IsQuestActive(exID) then
+        return false
+      end
+    end
+  end
+
+  return true
+end
+
+local function GetQuestStatus(q, allowReturningPreQuests)
+  if IsQuestActive(q.id) then
+    if IsQuestFailed(q.id) then
+      return "Failed"
+    end
+    if IsQuestReadyToTurnIn(q.id) then
+      return "TurnIn"
+    end
+    return "InProgress"
+  end
+  if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
+    return "ChainLocked"
+  end
+  return "Available"
+end
+
+local function ResolveChainInfo(questID, visited)
+  visited = visited or {}
+  if visited[questID] then return 1, questID end
+  visited[questID] = true
+
+  local q = DB:GetQuest(questID)
+  if not q then return 1, questID end
+
+  local parentID = (type(q.preQuestSingle) == "table" and q.preQuestSingle[1])
+    or (type(q.preQuestGroup) == "table" and q.preQuestGroup[1])
+
+  if parentID and not IsQuestCompleted(parentID) then
+    local depth, rootID = ResolveChainInfo(parentID, visited)
+    return depth + 1, rootID
+  end
+
+  return 1, questID
+end
+
+local function HasSpawnInZone(spawns, areaID, uiMapID)
+  if type(spawns) ~= "table" then return false end
+  if areaID and areaID > 0 and type(spawns[areaID]) == "table" and #spawns[areaID] > 0 then
+    return true
+  end
+  if uiMapID and uiMapID > 0 and type(spawns[uiMapID]) == "table" and #spawns[uiMapID] > 0 then
+    return true
+  end
+  return false
+end
+
+local function GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(spawns) ~= "table" then return nil end
+  if areaID and areaID > 0 and type(spawns[areaID]) == "table" and #spawns[areaID] > 0 then
+    return spawns[areaID]
+  end
+  if uiMapID and uiMapID > 0 and type(spawns[uiMapID]) == "table" and #spawns[uiMapID] > 0 then
+    return spawns[uiMapID]
+  end
+  return nil
+end
+
+local function CollectZoneCoords(spawns, areaID, uiMapID, outCoords, maxItems)
+  local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(zoneCoords) ~= "table" then return end
+  if maxItems and #zoneCoords > maxItems then return end
+  for _, coord in ipairs(zoneCoords) do
+    if type(coord) == "table" and coord[1] and coord[2] then
+      local cx, cy = coord[1], coord[2]
+      if cx <= 1.0 and cy <= 1.0 then
+        cx = cx * 100
+        cy = cy * 100
+      end
+      outCoords[#outCoords + 1] = { x = cx, y = cy }
+    end
+  end
+end
+
+local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentBest, currentCoord)
+  local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(zoneCoords) ~= "table" then
+    return currentBest, currentCoord
+  end
+  local best = currentBest
+  local bestPt = currentCoord
+  for _, coord in ipairs(zoneCoords) do
+    if type(coord) == "table" and coord[1] and coord[2] then
+      local cx, cy = coord[1], coord[2]
+      if cx <= 1.0 and cy <= 1.0 then
+        cx = cx * 100
+        cy = cy * 100
+      end
+      if not bestPt then
+        bestPt = { x = cx, y = cy }
+      end
+      if px and py then
+        local dx = cx - px
+        local dy = cy - py
+        local d = math.sqrt(dx * dx + dy * dy)
+        if d < best then
+          best = d
+          bestPt = { x = cx, y = cy }
+        end
+      end
+    end
+  end
+  return best, bestPt
+end
+
+local function FormatBlizzardMonsterLine(name, count)
+  if type(count) == "number" and count > 0 then
+    if type(QUEST_MONSTERS_KILLED) == "string" then
+      local ok, formatted = pcall(string.format, QUEST_MONSTERS_KILLED, name, 0, count)
+      if ok and formatted then return formatted end
+    end
+    return string.format("%s: 0/%d", name, count)
+  end
+  return name
+end
+
+local function FormatBlizzardItemLine(name, count)
+  if type(count) == "number" and count > 0 then
+    if type(QUEST_OBJECTS_FOUND) == "string" then
+      local ok, formatted = pcall(string.format, QUEST_OBJECTS_FOUND, name, 0, count)
+      if ok and formatted then return formatted end
+    end
+    return string.format("%s: 0/%d", name, count)
+  end
+  return name
+end
+
+-- Returns up to the mobs that drop the item, preferring in-zone spawns,
+-- preserving drop priority / frequency order when available.
+local function GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+  if not itemID then return {} end
+  local droppers = DB:GetItemDropNpcs(itemID)
+  if type(droppers) ~= "table" or #droppers == 0 then
+    return {}
+  end
+
+  local inZone, fallback = {}, {}
+  local seenName = {}
+  for idx, npcEntry in ipairs(droppers) do
+    local idVal = type(npcEntry) == "table" and npcEntry[1] or npcEntry
+    local dropWeight = (type(npcEntry) == "table" and tonumber(npcEntry[2])) or (1000 - idx)
+    local name = DB:GetNpcName(idVal)
+    if name and name ~= "" and not name:match("^NPC #%d+$") and not seenName[name] then
+      seenName[name] = true
+      local spawns = DB:GetNpcSpawns(idVal)
+      local entry = { id = idVal, name = name, weight = dropWeight, order = idx }
+      if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+        inZone[#inZone + 1] = entry
+      else
+        fallback[#fallback + 1] = entry
+      end
+    end
+  end
+
+  local list = (#inZone > 0) and inZone or fallback
+  table.sort(list, function(a, b)
+    if a.weight ~= b.weight then
+      return a.weight > b.weight
+    end
+    return (a.order or 0) < (b.order or 0)
+  end)
+  return list
+end
+
+local function BuildQuestDropSources(q, areaID, uiMapID)
+  local out = {}
+  local seenItemIDs = {}
+  local obj = q and q.objectives
+  if type(obj) == "table" and type(obj[3]) == "table" then
+    for _, item in ipairs(obj[3]) do
+      local itemID = type(item) == "table" and item[1]
+      if itemID then
+        seenItemIDs[itemID] = true
+        local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+        local names, sourceEntries = {}, {}
+        for i = 1, math.min(#mobs, 3) do
+          names[#names + 1] = mobs[i].name
+          sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
+        end
+        if #names > 0 then
+          local itemName = (item[2] and item[2] ~= "") and item[2] or DB:GetItemName(itemID)
+          out[#out + 1] = {
+            item = itemName,
+            sources = table.concat(names, ", "),
+            sourceEntries = sourceEntries,
+          }
+        end
+      end
+    end
+  end
+
+  -- Include collectible / transformable source items (e.g., quest 76160)
+  local function addSourceItem(itemID)
+    if type(itemID) ~= "number" or itemID <= 0 or seenItemIDs[itemID] then return end
+    seenItemIDs[itemID] = true
+    local itemName = DB:GetItemName(itemID)
+    if not itemName or itemName == "" or itemName:match("^Item #%d+$") then return end
+
+    local names, sourceEntries = {}, {}
+    local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+    for i = 1, math.min(#mobs, 3) do
+      names[#names + 1] = mobs[i].name
+      sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
+    end
+
+    if #names < 3 then
+      local objDroppers = DB:GetItemObjectDrops(itemID)
+      if type(objDroppers) == "table" then
+        for _, objEntry in ipairs(objDroppers) do
+          if #names >= 3 then break end
+          local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+          if objID then
+            local objName = DB:GetObjectName(objID)
+            if objName and objName ~= "" and not objName:match("^Object #%d+$") then
+              names[#names + 1] = objName
+              sourceEntries[#sourceEntries + 1] = { id = objID, name = objName }
+            end
+          end
+        end
+      end
+    end
+
+    out[#out + 1] = {
+      item = itemName,
+      sources = table.concat(names, ", "),
+      sourceEntries = sourceEntries,
+      isSourceItem = true,
+    }
+  end
+
+  if q and type(q.requiredSourceItems) == "table" then
+    for _, itemEntry in ipairs(q.requiredSourceItems) do
+      local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
+      addSourceItem(srcID)
+    end
+  end
+
+  if q and type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
+    addSourceItem(q.sourceItemId)
+  end
+
+  return out
+end
+
+local function ResolveQuestStarterLabel(q, areaID, uiMapID)
+  if not q or type(q.startedBy) ~= "table" then return nil end
+
+  local labels = {}
+  local seen = {}
+  local function addUnique(lbl)
+    if lbl and lbl ~= "" and not seen[lbl] then
+      seen[lbl] = true
+      labels[#labels + 1] = lbl
+    end
+  end
+
+  if type(q.startedBy[1]) == "table" and #q.startedBy[1] > 0 then
+    local inZone, fallback = {}, {}
+    for _, npcID in ipairs(q.startedBy[1]) do
+      local name = DB:GetNpcName(npcID)
+      if name and name ~= "" and not name:match("^NPC #%d+$") then
+        local spawns = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.startedBy[2]) == "table" and #q.startedBy[2] > 0 then
+    local inZone, fallback = {}, {}
+    for _, objID in ipairs(q.startedBy[2]) do
+      local name = DB:GetObjectName(objID)
+      if name and name ~= "" and not name:match("^Object #%d+$") then
+        local spawns = DB:GetObjectSpawns(objID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.startedBy[3]) == "table" and #q.startedBy[3] > 0 then
+    for _, itemID in ipairs(q.startedBy[3]) do
+      local itemName = DB:GetItemName(itemID)
+      local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+      local sourceNames = {}
+      for i = 1, math.min(#mobs, 3) do
+        sourceNames[#sourceNames + 1] = mobs[i].name
+      end
+      if #sourceNames > 0 then
+        if itemName and itemName ~= "" and not itemName:match("^Item #%d+$") then
+          addUnique(string.format("%s\n%s %s", itemName, L.DROPS_FROM, table.concat(sourceNames, ", ")))
+        else
+          addUnique(string.format("%s %s", L.DROPS_FROM, table.concat(sourceNames, ", ")))
+        end
+      elseif itemName and itemName ~= "" and not itemName:match("^Item #%d+$") then
+        addUnique(itemName)
+      end
+    end
+  end
+
+  if #labels > 0 then
+    return table.concat(labels, ", ")
+  end
+  return nil
+end
+
+local function ResolveQuestFinisherLabel(q, areaID, uiMapID)
+  if not q or type(q.finishedBy) ~= "table" then return nil end
+
+  local labels = {}
+  local seen = {}
+  local function addUnique(lbl)
+    if lbl and lbl ~= "" and not seen[lbl] then
+      seen[lbl] = true
+      labels[#labels + 1] = lbl
+    end
+  end
+
+  if type(q.finishedBy[1]) == "table" and #q.finishedBy[1] > 0 then
+    local inZone, fallback = {}, {}
+    for _, npcID in ipairs(q.finishedBy[1]) do
+      local name = DB:GetNpcName(npcID)
+      if name and name ~= "" and not name:match("^NPC #%d+$") then
+        local spawns = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.finishedBy[2]) == "table" and #q.finishedBy[2] > 0 then
+    local inZone, fallback = {}, {}
+    for _, objID in ipairs(q.finishedBy[2]) do
+      local name = DB:GetObjectName(objID)
+      if name and name ~= "" and not name:match("^Object #%d+$") then
+        local spawns = DB:GetObjectSpawns(objID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if #labels > 0 then
+    return table.concat(labels, ", ")
+  end
+  return nil
+end
+
+local function BuildFullObjectivesLines(q)
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.liveObjectives) == "table" and #activeEntry.liveObjectives > 0 then
+    local lines = {}
+    local existingLower = {}
+    for _, item in ipairs(activeEntry.liveObjectives) do
+      lines[#lines + 1] = {
+        text = item.text,
+        done = item.done,
+      }
+      if type(item.text) == "string" then
+        existingLower[#existingLower + 1] = string.lower(item.text)
+      end
+    end
+    -- Also include dropped/collected items from QuestieDB obj[3] that are not already listed in live objectives
+    local obj = q and q.objectives
+    if type(obj) == "table" and type(obj[3]) == "table" then
+      for _, it in ipairs(obj[3]) do
+        if type(it) == "table" and it[1] then
+          local itemID = it[1]
+          local label = (it[2] and it[2] ~= "") and it[2] or DB:GetItemName(itemID)
+          if label and label ~= "" and not label:match("^Item #%d+$") then
+            local labelLower = string.lower(label)
+            local alreadyListed = false
+            for _, ex in ipairs(existingLower) do
+              if ex:find(labelLower, 1, true) then
+                alreadyListed = true
+                break
+              end
+            end
+            if not alreadyListed then
+              local count = tonumber(it[3]) or 0
+              lines[#lines + 1] = {
+                text = FormatBlizzardItemLine(label, count),
+                done = false,
+              }
+              existingLower[#existingLower + 1] = labelLower
+            end
+          end
+        end
+      end
+    end
+    return lines
+  end
+
+  local lines = {}
+  local obj = q.objectives
+  if type(obj) == "table" then
+    if type(obj[1]) == "table" then
+      for _, creature in ipairs(obj[1]) do
+        if type(creature) == "table" and creature[1] then
+          local label = (creature[2] and creature[2] ~= "") and creature[2] or DB:GetNpcName(creature[1])
+          local count = tonumber(creature[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardMonsterLine(label, count), done = false }
+        end
+      end
+    end
+    if type(obj[2]) == "table" then
+      for _, gameObj in ipairs(obj[2]) do
+        if type(gameObj) == "table" and gameObj[1] then
+          local label = (gameObj[2] and gameObj[2] ~= "") and gameObj[2] or DB:GetObjectName(gameObj[1])
+          local count = tonumber(gameObj[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardItemLine(label, count), done = false }
+        end
+      end
+    end
+    if type(obj[3]) == "table" then
+      for _, item in ipairs(obj[3]) do
+        if type(item) == "table" and item[1] then
+          local label = (item[2] and item[2] ~= "") and item[2] or DB:GetItemName(item[1])
+          local count = tonumber(item[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardItemLine(label, count), done = false }
+        end
+      end
+    end
+  end
+
+  if #lines == 0 and type(q.objectivesText) == "table" then
+    for _, txt in ipairs(q.objectivesText) do
+      if type(txt) == "string" and txt ~= "" then
+        lines[#lines + 1] = { text = txt, done = false }
+      end
+    end
+  end
+
+  if #lines == 0 then
+    lines[#lines + 1] = { text = L_COMPLETE_OBJ, done = false }
+  end
+
+  return lines
+end
+
+local function BuildQuestObjectivesList(q, status)
+  if status == "TurnIn" or status == "Available" or status == "ChainLocked" then
+    return {}
+  end
+  return BuildFullObjectivesLines(q)
+end
+
+local zoneQuestCache = {}
+
+local questMobSetCache = {}
+-- Collect area & specific coordinates for unavailable-yet (chain-locked) quests of a chain
+local function CollectChainLockedCoords(q, areaID, uiMapID)
+  local coords, specific = {}, {}
+  if not q then return coords, specific end
+  if type(q.startedBy) == "table" then
+    for _, npcID in ipairs(q.startedBy[1] or {}) do
+      local sp = DB:GetNpcSpawns(npcID)
+      if HasSpawnInZone(sp, areaID, uiMapID) then
+        CollectZoneCoords(sp, areaID, uiMapID, coords)
+        CollectZoneCoords(sp, areaID, uiMapID, specific)
+      end
+    end
+  end
+  if type(q.objectives) == "table" and type(q.objectives[1]) == "table" then
+    for _, creature in ipairs(q.objectives[1]) do
+      local npcID = type(creature) == "table" and creature[1]
+      if npcID then
+        local sp = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(sp, areaID, uiMapID) then CollectZoneCoords(sp, areaID, uiMapID, coords) end
+      end
+    end
+  end
+  return coords, specific
+end
+
+local function GetQuestMobSet(q)
+  local cached = questMobSetCache[q.id]
+  if cached then return cached end
+  local set = {}
+  local obj = q.objectives
+  if type(obj) == "table" then
+    if type(obj[1]) == "table" then
+      for _, creature in ipairs(obj[1]) do
+        if type(creature) == "table" and creature[1] then set[creature[1]] = true end
+      end
+    end
+    if type(obj[3]) == "table" then
+      for _, item in ipairs(obj[3]) do
+        local itemID = type(item) == "table" and item[1]
+        if itemID then
+          local droppers = DB:GetItemDropNpcs(itemID)
+          if type(droppers) == "table" then
+            for _, npcID in ipairs(droppers) do
+              local idVal = type(npcID) == "table" and npcID[1] or npcID
+              if idVal then set[idVal] = true end
+            end
+          end
+        end
+      end
+    end
+  end
+  questMobSetCache[q.id] = set
+  return set
+end
+
+local laterChainMobsCache = {}
+local function GetLaterChainMobs(q)
+  local cached = laterChainMobsCache[q.id]
+  if cached then return cached end
+  local out, seen, steps = {}, { [q.id] = true }, 0
+  local nextID = q.nextQuestInChain
+  while type(nextID) == "number" and nextID > 0 and not seen[nextID] and steps < 30 do
+    seen[nextID] = true
+    steps = steps + 1
+    local nq = DB:GetQuest(nextID)
+    if not nq then break end
+    for mobID in pairs(GetQuestMobSet(nq)) do out[mobID] = true end
+    nextID = nq.nextQuestInChain
+  end
+  laterChainMobsCache[q.id] = out
+  return out
+end
+
+local function CollectUnmetPrereqIDs(q, visited, outIDs, depth)
+  visited = visited or {}
+  outIDs = outIDs or {}
+  depth = depth or 1
+  if not q or not q.id or visited[q.id] or depth > 12 then return outIDs end
+  visited[q.id] = true
+
+  local candidates = {}
+  if type(q.parentQuest) == "number" and q.parentQuest > 0 then
+    candidates[#candidates + 1] = q.parentQuest
+  end
+  if type(q.preQuestSingle) == "table" then
+    for _, pid in ipairs(q.preQuestSingle) do
+      if type(pid) == "number" and pid > 0 then candidates[#candidates + 1] = pid end
+    end
+  end
+  if type(q.preQuestGroup) == "table" then
+    for _, pid in ipairs(q.preQuestGroup) do
+      if type(pid) == "number" and pid > 0 then candidates[#candidates + 1] = pid end
+    end
+  end
+
+  for _, pid in ipairs(candidates) do
+    if not IsQuestCompleted(pid) then
+      local pq = DB:GetQuest(pid)
+      if pq then
+        CollectUnmetPrereqIDs(pq, visited, outIDs, depth + 1)
+        outIDs[#outIDs + 1] = pid
+      end
+    end
+  end
+  return outIDs
+end
+
+function Flow:ClearZoneCache()
+  wipe(zoneQuestCache)
+end
+
+local function BuildGroupKey(members)
+  local ids = {}
+  for _, qe in ipairs(members) do
+    if qe.questID then
+      ids[#ids + 1] = tonumber(qe.questID)
+    end
+  end
+  table.sort(ids)
+  return "G:" .. table.concat(ids, "_")
+end
+
+function Flow:IsCardPassive(cardKey)
+  if not cardKey or type(TheFlowDB.inactiveCards) ~= "table" then return false end
+  return TheFlowDB.inactiveCards[cardKey] and true or false
+end
+
+function Flow:ToggleCardPassive(cardKey)
+  if not cardKey then return end
+  TheFlowDB.inactiveCards = TheFlowDB.inactiveCards or {}
+  if TheFlowDB.inactiveCards[cardKey] then
+    TheFlowDB.inactiveCards[cardKey] = nil
+  else
+    TheFlowDB.inactiveCards[cardKey] = true
+  end
+  self:Refresh(false, false)
+end
+
+function Flow:IsCardIgnored(cardKey)
+  if not cardKey or type(TheFlowDB.ignoredCards) ~= "table" then return false end
+  return TheFlowDB.ignoredCards[cardKey] ~= nil
+end
+
+function Flow:IgnoreCard(cardData)
+  if not cardData or not cardData.cardKey then return end
+  TheFlowDB.ignoredCards = TheFlowDB.ignoredCards or {}
+  local questsSnap = {}
+  for _, q in ipairs(cardData.orderedQuests or {}) do
+    questsSnap[#questsSnap + 1] = {
+      questID = q.questID,
+      name = q.name,
+      level = q.level,
+      status = q.status,
+      starterLabel = q.starterLabel,
+      finisherLabel = q.finisherLabel,
+      objectives = q.objectives,
+      fullObjectives = q.fullObjectives,
+      dropSources = q.dropSources,
+      uiMapID = q.uiMapID,
+      zoneName = q.zoneName,
+      isNearbyZone = q.isNearbyZone,
+    }
+  end
+  TheFlowDB.ignoredCards[cardData.cardKey] = {
+    cardKey = cardData.cardKey,
+    character = GetCurrentCharacterKey(),
+    timestamp = time and time() or 0,
+    zoneName = cardData.zoneName or "",
+    orderedQuests = questsSnap,
+  }
+  self:Refresh(false, false)
+end
+
+function Flow:UnignoreCard(cardKey)
+  if not cardKey or type(TheFlowDB.ignoredCards) ~= "table" then return end
+  TheFlowDB.ignoredCards[cardKey] = nil
+  self:Refresh(false, false)
+end
+
+function Flow:PersistCustomOrderFromCards(cards)
+  if type(cards) ~= "table" then return end
+  TheFlowDB.customCardOrder = {}
+  for idx, c in ipairs(cards) do
+    if c.cardKey then
+      TheFlowDB.customCardOrder[c.cardKey] = idx
+    end
+  end
+end
+
+local STATUS_SORT_ORDER = {
+  TurnIn = 1,
+  Failed = 2,
+  InProgress = 3,
+  Available = 4,
+  ChainLocked = 5,
+}
+
+local function SharesAnyKey(setA, setB)
+  if not setA or not setB then return false end
+  for k in pairs(setA) do
+    if setB[k] then
+      return true
+    end
+  end
+  return false
+end
+
+function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneName, px, py, allIDs, isNearbyZone, hopDistance, zoneTierPriority)
+  local function AddItemSourceSpawns(itemID, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+    local found = false
+    if type(itemID) ~= "number" or itemID <= 0 then
+      return found, dist, bestCoord
+    end
+
+    local droppers = DB:GetItemDropNpcs(itemID)
+    if type(droppers) == "table" then
+      for _, npcEntry in ipairs(droppers) do
+        local idVal = type(npcEntry) == "table" and npcEntry[1] or npcEntry
+        if idVal then
+          killMobs[idVal] = true
+          local spawns = DB:GetNpcSpawns(idVal)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            found = true
+            if status == "InProgress" or dist >= 999 then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+            end
+            if status == "InProgress" then
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+            end
+          end
+        end
+      end
+    end
+
+    local objDroppers = DB:GetItemObjectDrops(itemID)
+    if type(objDroppers) == "table" then
+      for _, objEntry in ipairs(objDroppers) do
+        local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+        if objID then
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            found = true
+            if status == "InProgress" or dist >= 999 then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+            end
+            if status == "InProgress" then
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
+            end
+          end
+        end
+      end
+    end
+
+    return found, dist, bestCoord
+  end
+
+  local function AnalyzeQuestForTargetZone(q, status)
+    local killMobs = {}
+    local giverAcceptorNpcs = {}
+    local mapCoords = {}
+    local specificCoords = {}
+    local dist = 999
+    local bestCoord = nil
+    local zoneMatchesSort = (targetAreaID > 0 and q.zoneOrSort == targetAreaID)
+      or (targetUiMapID and q.zoneOrSort == targetUiMapID)
+    local hasStarterInZone = false
+    local hasObjectiveInZone = false
+    local hasFinisherInZone = false
+    local obj = q.objectives
+
+    if type(q.startedBy) == "table" then
+      if type(q.startedBy[1]) == "table" then
+        for _, npcID in ipairs(q.startedBy[1]) do
+          giverAcceptorNpcs["N:" .. npcID] = true
+          local spawns = DB:GetNpcSpawns(npcID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasStarterInZone = true
+            if status == "Available" or status == "ChainLocked" or status == "Failed" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.startedBy[2]) == "table" then
+        for _, objID in ipairs(q.startedBy[2]) do
+          giverAcceptorNpcs["O:" .. objID] = true
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasStarterInZone = true
+            if status == "Available" or status == "ChainLocked" or status == "Failed" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.startedBy[3]) == "table" then
+        for _, itemID in ipairs(q.startedBy[3]) do
+          local itemDropMobs = DB:GetItemDropNpcs(itemID)
+          if type(itemDropMobs) == "table" then
+            for _, npcID in ipairs(itemDropMobs) do
+              local idVal = type(npcID) == "table" and npcID[1] or npcID
+              killMobs[idVal] = true
+              local spawns = DB:GetNpcSpawns(idVal)
+              if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                hasStarterInZone = true
+                if status == "Available" or status == "ChainLocked" or status == "Failed" then
+                  dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                end
+              end
+            end
+          end
+          local itemDropObjs = DB:GetItemObjectDrops(itemID)
+          if type(itemDropObjs) == "table" then
+            for _, objID in ipairs(itemDropObjs) do
+              local spawns = DB:GetObjectSpawns(objID)
+              if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                hasStarterInZone = true
+                if status == "Available" or status == "ChainLocked" or status == "Failed" then
+                  dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    if type(q.finishedBy) == "table" then
+      if type(q.finishedBy[1]) == "table" then
+        for _, npcID in ipairs(q.finishedBy[1]) do
+          giverAcceptorNpcs["N:" .. npcID] = true
+          local spawns = DB:GetNpcSpawns(npcID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasFinisherInZone = true
+            if status == "TurnIn" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.finishedBy[2]) == "table" then
+        for _, objID in ipairs(q.finishedBy[2]) do
+          giverAcceptorNpcs["O:" .. objID] = true
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasFinisherInZone = true
+            if status == "TurnIn" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+    end
+
+    if type(obj) == "table" then
+      if type(obj[1]) == "table" then
+        for _, creature in ipairs(obj[1]) do
+          local npcID = type(creature) == "table" and creature[1]
+          if npcID then
+            killMobs[npcID] = true
+            local spawns = DB:GetNpcSpawns(npcID)
+            if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+              hasObjectiveInZone = true
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+              end
+            end
+          end
+        end
+      end
+
+      if type(obj[2]) == "table" then
+        for _, gameObj in ipairs(obj[2]) do
+          local objID = type(gameObj) == "table" and gameObj[1]
+          if objID then
+            local spawns = DB:GetObjectSpawns(objID)
+            if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+              hasObjectiveInZone = true
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
+              end
+            end
+          end
+        end
+      end
+
+      if type(obj[3]) == "table" then
+        for _, item in ipairs(obj[3]) do
+          local itemID = type(item) == "table" and item[1]
+          if itemID then
+            local droppers = DB:GetItemDropNpcs(itemID)
+            if type(droppers) == "table" then
+              for _, npcID in ipairs(droppers) do
+                local idVal = type(npcID) == "table" and npcID[1] or npcID
+                killMobs[idVal] = true
+                local spawns = DB:GetNpcSpawns(idVal)
+                if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                  hasObjectiveInZone = true
+                  if status == "InProgress" or dist >= 999 then
+                    dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  end
+                  if status == "InProgress" then
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+                  end
+                end
+              end
+            end
+            local objDroppers = DB:GetItemObjectDrops(itemID)
+            if type(objDroppers) == "table" then
+              for _, objID in ipairs(objDroppers) do
+                local spawns = DB:GetObjectSpawns(objID)
+                if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                  hasObjectiveInZone = true
+                  if status == "InProgress" or dist >= 999 then
+                    dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  end
+                  if status == "InProgress" then
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    -- Collectible / transformable source items (e.g., quest 76160)
+    if type(q.requiredSourceItems) == "table" then
+      for _, itemEntry in ipairs(q.requiredSourceItems) do
+        local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
+        local found, nd, nb = AddItemSourceSpawns(srcID, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+        if found then hasObjectiveInZone = true end
+        dist, bestCoord = nd, nb
+      end
+    end
+
+    if type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
+      local found, nd, nb = AddItemSourceSpawns(q.sourceItemId, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+      if found then hasObjectiveInZone = true end
+      dist, bestCoord = nd, nb
+    end
+
+    -- Extra objectives (explicit coordinates)
+    if type(q.extraObjectives) == "table" then
+      for _, extra in ipairs(q.extraObjectives) do
+        if type(extra) == "table" and type(extra[1]) == "table" then
+          for zoneID, coords in pairs(extra[1]) do
+            if (zoneID == targetAreaID or zoneID == targetUiMapID) and type(coords) == "table" then
+              hasObjectiveInZone = true
+              local fakeSpawns = { [zoneID] = coords }
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords)
+                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, specificCoords)
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local hasNoCoords = (#mapCoords == 0 and bestCoord == nil and dist >= 999)
+    local isNoCoordZoneMatch = hasNoCoords and zoneMatchesSort
+
+    local relevantHere = false
+    if status == "Available" then
+      relevantHere = hasStarterInZone or isNoCoordZoneMatch
+    elseif status == "InProgress" or status == "Failed" then
+      relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
+    elseif status == "TurnIn" then
+      relevantHere = hasFinisherInZone or isNoCoordZoneMatch
+    elseif status == "ChainLocked" then
+      relevantHere = false
+    end
+
+    if not relevantHere then
+      return false, killMobs, giverAcceptorNpcs, 999, mapCoords, nil, specificCoords
+    end
+
+    if dist >= 999 then dist = 100 end
+    return true, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords
+  end
+
+  local cacheKey = tostring(targetAreaID or 0) .. ":" .. tostring(targetUiMapID or 0)
+  local candidateIDs = zoneQuestCache[cacheKey]
+
+  if not candidateIDs or #candidateIDs == 0 then
+    candidateIDs = {}
+    for _, questID in ipairs(allIDs) do
+      local q = DB:GetQuest(questID)
+      if q then
+        local zoneMatch = (targetAreaID > 0 and q.zoneOrSort == targetAreaID)
+          or (targetUiMapID and q.zoneOrSort == targetUiMapID)
+        if not zoneMatch then
+          local okA = AnalyzeQuestForTargetZone(q, "Available")
+          local okB = AnalyzeQuestForTargetZone(q, "InProgress")
+          local okC = AnalyzeQuestForTargetZone(q, "TurnIn")
+          zoneMatch = okA or okB or okC
+        end
+        if zoneMatch then
+          candidateIDs[#candidateIDs + 1] = questID
+        end
+      end
+    end
+    if #allIDs > 0 and #candidateIDs > 0 then
+      zoneQuestCache[cacheKey] = candidateIDs
+    end
+  end
+
+  local eligibleList = {}
+  local eligibleByID = {}
+  local finisherNpcToReturnQuests = {}
+
+  local function RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
+    local chainStep, chainRootID = ResolveChainInfo(q.id)
+
+    if status == "TurnIn" and type(q.finishedBy) == "table" and type(q.finishedBy[1]) == "table" then
+      for _, npcID in ipairs(q.finishedBy[1]) do
+        finisherNpcToReturnQuests[npcID] = finisherNpcToReturnQuests[npcID] or {}
+        finisherNpcToReturnQuests[npcID][#finisherNpcToReturnQuests[npcID] + 1] = q.id
+      end
+    end
+
+    local giverKeys, takerKeys = {}, {}
+    if type(q.startedBy) == "table" then
+      for _, id in ipairs(q.startedBy[1] or {}) do giverKeys["N:" .. id] = true end
+      for _, id in ipairs(q.startedBy[2] or {}) do giverKeys["O:" .. id] = true end
+    end
+    if type(q.finishedBy) == "table" then
+      for _, id in ipairs(q.finishedBy[1] or {}) do takerKeys["N:" .. id] = true end
+      for _, id in ipairs(q.finishedBy[2] or {}) do takerKeys["O:" .. id] = true end
+    end
+
+    local entry = {
+      giverKeys = giverKeys,
+      takerKeys = takerKeys,
+      questID = q.id,
+      questData = q,
+      name = q.name,
+      level = q.level,
+      status = status,
+      killMobs = killMobs,
+      laterChainMobs = GetLaterChainMobs(q),
+      chainMobs = (function()
+        local set = {}
+        for id in pairs(killMobs) do set[id] = true end
+        for id in pairs(GetLaterChainMobs(q)) do set[id] = true end
+        return set
+      end)(),
+      giverAcceptorNpcs = giverAcceptorNpcs,
+      starterLabel = ResolveQuestStarterLabel(q, targetAreaID, targetUiMapID),
+      finisherLabel = ResolveQuestFinisherLabel(q, targetAreaID, targetUiMapID),
+      objectives = BuildQuestObjectivesList(q, status),
+      dropSources = BuildQuestDropSources(q, targetAreaID, targetUiMapID),
+      fullObjectives = BuildFullObjectivesLines(q),
+      dist = dist,
+      bestCoord = bestCoord or (mapCoords and mapCoords[1]),
+      chainStep = chainStep,
+      chainRootID = chainRootID,
+      uiMapID = targetUiMapID,
+      zoneName = targetZoneName,
+      isNearbyZone = isNearbyZone and true or false,
+      hopDistance = hopDistance or 0,
+      zoneTierPriority = zoneTierPriority or 1,
+      mapCoords = mapCoords or {},
+      specificCoords = specificCoords or {},
+    }
+    eligibleByID[q.id] = entry
+    eligibleList[#eligibleList + 1] = entry
+  end
+
+  for _, questID in ipairs(candidateIDs) do
+    local q = DB:GetQuest(questID)
+    if q and IsQuestEligible(q, false) then
+      local status = GetQuestStatus(q, false)
+      if status ~= "ChainLocked" then
+        local relevantHere, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
+        if relevantHere then
+          RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
+        end
+      end
+    end
+  end
+
+  if next(finisherNpcToReturnQuests) ~= nil then
+    for _, questID in ipairs(candidateIDs) do
+      if not eligibleByID[questID] then
+        local q = DB:GetQuest(questID)
+        if q and type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" then
+          local matchesTurnInNpc = false
+          for _, npcID in ipairs(q.startedBy[1]) do
+            if finisherNpcToReturnQuests[npcID] then
+              matchesTurnInNpc = true
+              break
+            end
+          end
+          if matchesTurnInNpc and IsQuestEligible(q, true) then
+            local status = GetQuestStatus(q, true)
+            if status == "Available" then
+              local _, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
+              RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local n = #eligibleList
+  local groups = {}
+  local assigned = {}
+
+  local function CreateGroupFromIndices(indices, prio, categoryTag)
+    local members = {}
+    local minDist = 999
+    local routePoint = nil
+    for _, idx in ipairs(indices) do
+      local qEntry = eligibleList[idx]
+      members[#members + 1] = qEntry
+      if qEntry.dist < minDist then
+        minDist = qEntry.dist
+        if qEntry.bestCoord then
+          routePoint = qEntry.bestCoord
+        end
+      elseif not routePoint and qEntry.bestCoord then
+        routePoint = qEntry.bestCoord
+      end
+    end
+
+    if categoryTag == "M" then
+      local addedQuestIDs = {}
+      for _, m in ipairs(members) do
+        addedQuestIDs[m.questID] = true
+      end
+
+      local function MakeStepEntry(sq, isPrereq, stepIdx, rootID)
+        local st = GetQuestStatus(sq, true)
+        if not IsQuestActive(sq.id) and not ArePrerequisitesSatisfied(sq, true) then
+          st = "ChainLocked"
+        end
+        local sKillMobs = GetQuestMobSet(sq)
+        local lockedCoords, lockedSpecific = {}, {}
+        if st == "ChainLocked" then
+          lockedCoords, lockedSpecific = CollectChainLockedCoords(sq, targetAreaID, targetUiMapID)
+        end
+        return {
+          questID = sq.id,
+          questData = sq,
+          name = sq.name,
+          level = sq.level,
+          status = st,
+          isChainPreview = (st == "ChainLocked"),
+          isPrereqStep = isPrereq and true or false,
+          killMobs = sKillMobs,
+          giverKeys = {},
+          takerKeys = {},
+          chainMobs = sKillMobs,
+          laterChainMobs = GetLaterChainMobs(sq),
+          starterLabel = ResolveQuestStarterLabel(sq, targetAreaID, targetUiMapID),
+          finisherLabel = ResolveQuestFinisherLabel(sq, targetAreaID, targetUiMapID),
+          objectives = BuildQuestObjectivesList(sq, st),
+          fullObjectives = BuildFullObjectivesLines(sq),
+          dropSources = BuildQuestDropSources(sq, targetAreaID, targetUiMapID),
+          dist = 999,
+          chainStep = stepIdx or 1,
+          chainRootID = rootID or sq.id,
+          uiMapID = targetUiMapID,
+          zoneName = targetZoneName,
+          isNearbyZone = isNearbyZone and true or false,
+          hopDistance = hopDistance or 0,
+          zoneTierPriority = zoneTierPriority or 1,
+          mapCoords = {},
+          specificCoords = lockedSpecific,
+          chainLockedCoords = lockedCoords,
+        }
+      end
+
+      local expandedMembers = {}
+      local groupSharedMobs = {}
+      for i = 1, #members do
+        for j = 1, #members do
+          if i ~= j and SharesAnyKey(members[i].chainMobs, members[j].chainMobs) then
+            for mobID in pairs(members[i].chainMobs) do
+              if members[j].chainMobs[mobID] then
+                groupSharedMobs[mobID] = true
+              end
+            end
+          end
+        end
+      end
+
+      for _, m in ipairs(members) do
+        local qd = m.questData
+        local hasChain = qd and (type(qd.nextQuestInChain) == "number" and qd.nextQuestInChain > 0)
+        local prereqIDs = CollectUnmetPrereqIDs(qd, nil, nil, 1)
+
+        if #prereqIDs > 0 then
+          for pIdx, pid in ipairs(prereqIDs) do
+            if not IsQuestCompleted(pid) and not addedQuestIDs[pid] then
+              local pq = eligibleByID[pid]
+              if not pq then
+                local pqData = DB:GetQuest(pid)
+                if pqData then
+                  pq = MakeStepEntry(pqData, true, pIdx, prereqIDs[1])
+                end
+              else
+                pq.isPrereqStep = true
+              end
+              if pq then
+                addedQuestIDs[pid] = true
+                pq.leadsToSharedMob = true
+                expandedMembers[#expandedMembers + 1] = pq
+              end
+            end
+          end
+        end
+
+        local chainSteps = {}
+        if hasChain then
+          local seenChain = { [m.questID] = true }
+          local nextID = qd.nextQuestInChain
+          local steps = 0
+          while type(nextID) == "number" and nextID > 0 and not seenChain[nextID] and steps < 30 do
+            seenChain[nextID] = true
+            steps = steps + 1
+            local nq = DB:GetQuest(nextID)
+            if not nq then break end
+            if not IsQuestCompleted(nq.id) then
+              local canAdd = (eligibleByID[nq.id] ~= nil) or IsQuestEligible(nq, true) or (not ArePrerequisitesSatisfied(nq, true))
+              if canAdd then
+                chainSteps[#chainSteps + 1] = { quest = nq, step = (m.chainStep or 1) + steps }
+              end
+              local stepMobs = GetQuestMobSet(nq)
+              local sharesHere = SharesAnyKey(stepMobs, groupSharedMobs)
+              if not sharesHere then
+                for _, otherM in ipairs(members) do
+                  if otherM ~= m and SharesAnyKey(stepMobs, otherM.chainMobs) then
+                    sharesHere = true
+                    break
+                  end
+                end
+              end
+              if sharesHere then
+                m.leadsToSharedMob = true
+                for _, cs in ipairs(chainSteps) do
+                  cs.leadsToSharedMob = true
+                end
+                break
+              end
+            end
+            nextID = nq.nextQuestInChain
+          end
+        end
+
+        local directShared = false
+        for _, otherM in ipairs(members) do
+          if otherM ~= m and SharesAnyKey(m.killMobs, otherM.killMobs) then
+            directShared = true
+            break
+          end
+        end
+        m.viaChain = (not directShared) and next(m.laterChainMobs) ~= nil
+        if directShared or #chainSteps > 0 or #prereqIDs > 0 then
+          m.leadsToSharedMob = m.leadsToSharedMob or directShared or (#chainSteps > 0)
+        end
+
+        expandedMembers[#expandedMembers + 1] = m
+
+        for _, cs in ipairs(chainSteps) do
+          local cqid = cs.quest.id
+          if not addedQuestIDs[cqid] then
+            local entryToAdd = eligibleByID[cqid]
+            if not entryToAdd then
+              entryToAdd = MakeStepEntry(cs.quest, false, cs.step, m.chainRootID)
+            end
+            entryToAdd.leadsToSharedMob = cs.leadsToSharedMob or m.leadsToSharedMob
+            addedQuestIDs[cqid] = true
+            expandedMembers[#expandedMembers + 1] = entryToAdd
+          end
+        end
+      end
+
+      members = expandedMembers
+
+      table.sort(members, function(a, bq)
+        local aLead = (a.leadsToSharedMob or a.isPrereqStep or a.viaChain) and true or false
+        local bLead = (bq.leadsToSharedMob or bq.isPrereqStep or bq.viaChain) and true or false
+        if aLead ~= bLead then
+          return aLead
+        end
+        if (a.isPrereqStep and true or false) ~= (bq.isPrereqStep and true or false) then
+          return a.isPrereqStep and true or false
+        end
+        if a.chainRootID == bq.chainRootID and (a.chainStep or 1) ~= (bq.chainStep or 1) then
+          return (a.chainStep or 1) < (bq.chainStep or 1)
+        end
+        local oa = STATUS_SORT_ORDER[a.status] or 9
+        local ob = STATUS_SORT_ORDER[bq.status] or 9
+        if oa ~= ob then return oa < ob end
+        if math.abs(a.dist - bq.dist) > 0.05 then
+          return a.dist < bq.dist
+        end
+        return (a.level or 0) < (bq.level or 0)
+      end)
+    else
+      table.sort(members, function(a, bq)
+        local oa = STATUS_SORT_ORDER[a.status] or 9
+        local ob = STATUS_SORT_ORDER[bq.status] or 9
+        if oa ~= ob then return oa < ob end
+        if math.abs(a.dist - bq.dist) > 0.05 then
+          return a.dist < bq.dist
+        end
+        if a.chainRootID == bq.chainRootID then return a.chainStep < bq.chainStep end
+        return a.level < bq.level
+      end)
+    end
+
+    local mobCounts = {}
+    for _, m in ipairs(members) do
+      for mobID in pairs(m.killMobs or {}) do
+        mobCounts[mobID] = (mobCounts[mobID] or 0) + 1
+      end
+    end
+    local sharedMobIDs = {}
+    for mobID, cnt in pairs(mobCounts) do
+      if cnt >= 2 then
+        sharedMobIDs[mobID] = true
+      end
+    end
+
+    local primaryQuest = members[1]
+    if not routePoint and primaryQuest and primaryQuest.bestCoord then
+      routePoint = primaryQuest.bestCoord
+    end
+    local cardKey = categoryTag .. ":" .. BuildGroupKey(members)
+    groups[#groups + 1] = {
+      members = members,
+      orderedQuests = members,
+      primaryQuest = primaryQuest,
+      minDist = minDist,
+      routePoint = routePoint,
+      uiMapID = targetUiMapID,
+      zoneName = targetZoneName,
+      isNearbyZone = isNearbyZone and true or false,
+      hopDistance = hopDistance or 0,
+      zoneTierPriority = zoneTierPriority or 1,
+      groupPriority = prio,
+      categoryTag = categoryTag,
+      cardKey = cardKey,
+      sharedMobIDs = (#members >= 2 and next(sharedMobIDs) ~= nil) and sharedMobIDs or nil,
+      isUserPassive = self:IsCardPassive(cardKey),
+    }
+  end
+
+  local function ExtractCaseComponents(edgeCheckFn, prio, tag)
+    local p = {}
+    for i = 1, n do p[i] = i end
+    local function f(x)
+      while p[x] ~= x do
+        p[x] = p[p[x]]
+        x = p[x]
+      end
+      return x
+    end
+    for i = 1, n do
+      if not assigned[i] then
+        for j = i + 1, n do
+          if not assigned[j] and edgeCheckFn(eligibleList[i], eligibleList[j]) then
+            local ra, rb = f(i), f(j)
+            if ra ~= rb then p[rb] = ra end
+          end
+        end
+      end
+    end
+    local compMap, compOrder = {}, {}
+    for i = 1, n do
+      if not assigned[i] then
+        local r = f(i)
+        if not compMap[r] then
+          compMap[r] = {}
+          compOrder[#compOrder + 1] = r
+        end
+        compMap[r][#compMap[r] + 1] = i
+      end
+    end
+    for _, r in ipairs(compOrder) do
+      local idxs = compMap[r]
+      if #idxs >= 2 then
+        CreateGroupFromIndices(idxs, prio, tag)
+        for _, idx in ipairs(idxs) do
+          assigned[idx] = true
+        end
+      end
+    end
+  end
+
+  local function IsGiverSide(e)
+    return e.status == "Available" or e.status == "TurnIn"
+  end
+  local function IsPrereqLink(t, aq)
+    if t.status ~= "TurnIn" or aq.status ~= "Available" then return false end
+    if not SharesAnyKey(t.takerKeys, aq.giverKeys) then return false end
+    local d = aq.questData
+    if d.parentQuest == t.questID then return true end
+    for _, list in ipairs({ d.preQuestSingle, d.preQuestGroup }) do
+      if type(list) == "table" then
+        for _, id in ipairs(list) do
+          if id == t.questID then return true end
+        end
+      end
+    end
+    return false
+  end
+
+  local function GetGiverTakerKeys(e)
+    if e.status == "TurnIn" then
+      return e.takerKeys
+    elseif e.status == "Available" then
+      return e.giverKeys
+    end
+    return nil
+  end
+  ExtractCaseComponents(function(qi, qj)
+    if not (IsGiverSide(qi) and IsGiverSide(qj)) then return false end
+    return SharesAnyKey(GetGiverTakerKeys(qi), GetGiverTakerKeys(qj)) or IsPrereqLink(qi, qj) or IsPrereqLink(qj, qi)
+  end, 4, "G")
+
+  ExtractCaseComponents(function(qi, qj)
+    return SharesAnyKey(qi.chainMobs, qj.chainMobs)
+  end, 3, "M")
+
+  for i = 1, n do
+    if not assigned[i] then
+      CreateGroupFromIndices({ i }, 0, "S")
+    end
+  end
+
+  return groups, #candidateIDs
+end
+
+local function MapPosToWorld(uiMapID, x, y)
+  if not (uiMapID and x and y and C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then
+    return nil
+  end
+  local ok, continentID, worldPos = pcall(C_Map.GetWorldPosFromMapPos, uiMapID, CreateVector2D(x / 100, y / 100))
+  if ok and continentID and worldPos and worldPos.GetXY then
+    local wx, wy = worldPos:GetXY()
+    return continentID, wx, wy
+  end
+  return nil
+end
+
+local PROXIMITY_MAP_RADIUS = 12.0
+local PROXIMITY_WORLD_YARDS = 160.0
+
+local function IsPointWithinProximity(uiMapID, tx, ty, px, py, pCont, pwx, pwy)
+  if not tx or not ty then return false end
+  if pCont and pwx and pwy and uiMapID then
+    local gCont, gx, gy = MapPosToWorld(uiMapID, tx, ty)
+    if pCont == gCont and gx and gy then
+      local wDist = math.sqrt((gx - pwx) ^ 2 + (gy - pwy) ^ 2)
+      if wDist <= PROXIMITY_WORLD_YARDS then
+        return true
+      end
+    end
+  end
+  if px and py then
+    local dx = tx - px
+    local dy = ty - py
+    if math.sqrt(dx * dx + dy * dy) <= PROXIMITY_MAP_RADIUS then
+      return true
+    end
+  end
+  return false
+end
+
+local function IsCardWithinProximity(card, px, py, pCont, pwx, pwy)
+  if not card then return false end
+  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy) then
+    return true
+  end
+  if px and py and type(card.minDist) == "number" and card.minDist <= PROXIMITY_MAP_RADIUS then
+    return true
+  end
+  if type(card.orderedQuests) == "table" then
+    for _, q in ipairs(card.orderedQuests) do
+      local qMapID = q.uiMapID or card.uiMapID
+      if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy) then
+        return true
+      end
+      if type(q.specificCoords) == "table" then
+        for _, pt in ipairs(q.specificCoords) do
+          if pt and IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+            return true
+          end
+        end
+      end
+      if type(q.mapCoords) == "table" and #q.mapCoords > 0 then
+        local sumX, sumY, cnt = 0, 0, 0
+        for _, pt in ipairs(q.mapCoords) do
+          if pt and pt.x and pt.y then
+            if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+              return true
+            end
+            sumX = sumX + pt.x
+            sumY = sumY + pt.y
+            cnt = cnt + 1
+          end
+        end
+        if cnt > 0 then
+          local centerX = sumX / cnt
+          local centerY = sumY / cnt
+          if IsPointWithinProximity(qMapID, centerX, centerY, px, py, pCont, pwx, pwy) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+function Flow:BuildQuestCards()
+  if not DB.mode and not DB:Init() then
+    return {}, "QuestieDB not loaded", 0, 0, false
+  end
+
+  RebuildActiveQuestMap()
+
+  local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
+
+  local pos = (zHierarchy.primaryUiMapID and C_Map.GetPlayerMapPosition) and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
+  local px = pos and (pos.x * 100)
+  local py = pos and (pos.y * 100)
+
+  local allIDs = DB:GetAllQuestIDs()
+  local cards = {}
+  local candCount = 0
+
+  local primaryGroups, pCand = self:BuildGroupsForTargetZone(
+    zHierarchy.primaryAreaID,
+    zHierarchy.primaryUiMapID,
+    zHierarchy.primaryZoneName,
+    px, py, allIDs, false, 0, 1
+  )
+  candCount = candCount + (pCand or 0)
+  for _, g in ipairs(primaryGroups) do
+    if not self:IsCardIgnored(g.cardKey) then
+      cards[#cards + 1] = g
+    end
+  end
+
+  if zHierarchy.isSubzoneOrCapital and zHierarchy.parentAreaID and zHierarchy.parentAreaID > 0
+    and zHierarchy.parentAreaID ~= zHierarchy.primaryAreaID then
+    local parentPos = (zHierarchy.parentUiMapID and C_Map.GetPlayerMapPosition) and C_Map.GetPlayerMapPosition(zHierarchy.parentUiMapID, "player")
+    local ppx = parentPos and (parentPos.x * 100)
+    local ppy = parentPos and (parentPos.y * 100)
+    local parentGroups, parCand = self:BuildGroupsForTargetZone(
+      zHierarchy.parentAreaID,
+      zHierarchy.parentUiMapID,
+      zHierarchy.parentZoneName,
+      ppx, ppy, allIDs, false, 0, 2
+    )
+    candCount = candCount + (parCand or 0)
+    local seenQuestIDs = {}
+    for _, existingGroup in ipairs(cards) do
+      for _, qEntry in ipairs(existingGroup.orderedQuests) do
+        seenQuestIDs[qEntry.questID] = true
+      end
+    end
+    for _, g in ipairs(parentGroups) do
+      local filtered = {}
+      for _, qEntry in ipairs(g.orderedQuests) do
+        if not seenQuestIDs[qEntry.questID] then
+          seenQuestIDs[qEntry.questID] = true
+          filtered[#filtered + 1] = qEntry
+        end
+      end
+      if #filtered > 0 then
+        g.orderedQuests = filtered
+        g.primaryQuest = filtered[1]
+        g.cardKey = BuildGroupKey(filtered)
+        g.isUserPassive = self:IsCardPassive(g.cardKey)
+        if not self:IsCardIgnored(g.cardKey) then
+          cards[#cards + 1] = g
+        end
+      end
+    end
+  end
+
+  local showingNearbyFallback = false
+  local headerZoneLabel = zHierarchy.displayZoneName
+  local fallbackRootAreaID = zHierarchy.parentAreaID or zHierarchy.primaryAreaID
+
+  if #cards == 0 and fallbackRootAreaID and fallbackRootAreaID > 0 then
+    local nearestZones = DB:GetNearestZoneHops(fallbackRootAreaID, 3)
+    local nearbyCollected = {}
+    local bestHop = nil
+    local fallbackZoneNames = {}
+    local seenFallbackName = {}
+
+    for _, nz in ipairs(nearestZones) do
+      if bestHop and nz.hop > bestHop and #nearbyCollected > 0 then
+        break
+      end
+      local nName = DB:GetZoneDisplayName(nz.areaID, nz.uiMapID)
+      local nCards, nCand = self:BuildGroupsForTargetZone(
+        nz.areaID, nz.uiMapID, nName, nil, nil, allIDs, true, nz.hop, 3
+      )
+      candCount = candCount + (nCand or 0)
+      if #nCards > 0 then
+        bestHop = nz.hop
+        if not seenFallbackName[nName] then
+          seenFallbackName[nName] = true
+          fallbackZoneNames[#fallbackZoneNames + 1] = nName
+        end
+        for _, c in ipairs(nCards) do
+          if not self:IsCardIgnored(c.cardKey) then
+            nearbyCollected[#nearbyCollected + 1] = c
+          end
+        end
+      end
+    end
+
+    if #nearbyCollected > 0 then
+      cards = nearbyCollected
+      showingNearbyFallback = true
+      if #fallbackZoneNames == 1 then
+        headerZoneLabel = string.format("%s -> %s", zHierarchy.displayZoneName, fallbackZoneNames[1])
+      else
+        headerZoneLabel = string.format("%s -> %s", zHierarchy.displayZoneName, table.concat(fallbackZoneNames, ", "))
+      end
+    end
+  end
+
+  local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
+
+  local pCont, pwx, pwy = MapPosToWorld(zHierarchy.primaryUiMapID, px, py)
+  for _, c in ipairs(cards) do
+    local rp = c.routePoint
+    local gCont, gx, gy = MapPosToWorld(c.uiMapID, rp and rp.x, rp and rp.y)
+    if pCont and gCont then
+      if pCont == gCont then
+        c.worldDist = math.sqrt((gx - pwx) ^ 2 + (gy - pwy) ^ 2)
+      else
+        c.worldDist = 1e8
+      end
+    end
+    c.sortDist = c.worldDist or (1e9 + (c.zoneTierPriority or 1) * 1e6 + (c.minDist or 999))
+    c.inProximity = IsCardWithinProximity(c, px, py, pCont, pwx, pwy)
+  end
+
+  table.sort(cards, function(a, b)
+    if a.isUserPassive ~= b.isUserPassive then
+      return not a.isUserPassive
+    end
+    if (a.hopDistance or 0) ~= (b.hopDistance or 0) then
+      return (a.hopDistance or 0) < (b.hopDistance or 0)
+    end
+    local ca = customOrder[a.cardKey]
+    local cb = customOrder[b.cardKey]
+    if ca and cb and ca ~= cb then
+      return ca < cb
+    end
+    if math.abs(a.sortDist - b.sortDist) > 0.05 then
+      return a.sortDist < b.sortDist
+    end
+    if (a.groupPriority or 0) ~= (b.groupPriority or 0) then
+      return (a.groupPriority or 0) > (b.groupPriority or 0)
+    end
+    return a.primaryQuest.name < b.primaryQuest.name
+  end)
+
+  local foundActive = false
+  for _, card in ipairs(cards) do
+    if not card.isUserPassive then
+      if not foundActive or card.inProximity then
+        foundActive = true
+        card.isActive = true
+        card.isPassive = false
+      else
+        card.isActive = false
+        card.isPassive = true
+      end
+    else
+      card.isActive = false
+      card.isPassive = true
+    end
+  end
+
+  local activeCards = {}
+  local passiveCards = {}
+  for _, card in ipairs(cards) do
+    if card.isActive then
+      activeCards[#activeCards + 1] = card
+    else
+      passiveCards[#passiveCards + 1] = card
+    end
+  end
+  wipe(cards)
+  for _, card in ipairs(activeCards) do
+    cards[#cards + 1] = card
+  end
+  for _, card in ipairs(passiveCards) do
+    cards[#cards + 1] = card
+  end
+
+  return cards, headerZoneLabel, #allIDs, candCount, showingNearbyFallback
+end
+
+-- ============================================================================
+-- UI
+-- ============================================================================
+
+Flow.currentCards = {}
+Flow.showingIgnoredView = false
+Flow.autoCollapsedByOverlap = false
+
+local MIN_FONT_SIZE = 8
+local MAX_FONT_SIZE = 20
+local HEADER_BTN_SIZE = 24
+local DRAG_HANDLE_WIDTH = 28
+local IGNORE_BTN_WIDTH = 24
+local CARD_WIDTH = 442
+local SCROLLBAR_RESERVE = 24
+local WINDOW_WIDTH_NO_SCROLL = CARD_WIDTH + 22
+local WINDOW_WIDTH_WITH_SCROLL = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
+local CARD_CONTENT_LEFT_WITH_DRAG = DRAG_HANDLE_WIDTH + 6
+local CARD_CONTENT_LEFT_NO_DRAG = 8
+
+local L_LOADING_DB = L.LOADING_DB
+local L_ZONE_FMT = L.ZONE_FMT
+local L_NEARBY_FMT = L.NEARBY_FMT
+local L_CLICK_MAP = L.CLICK_MAP
+local L_SHIFT_DB = L.SHIFT_DB
+local L_DRAG_CARD = L.DRAG_CARD
+local L_RCLICK_INAC = L.RCLICK_INAC
+local L_RCLICK_ACT = L.RCLICK_ACT
+
+local mapAreaFills = {}
+local mapAreaOverlay = nil
+local mapSpecificMarks = {}
+local mapSpecificOverlay = nil
+local highlightedQuestID = nil
+local prevSuperTrackedQuestID = nil
+local mapHooksInstalled = false
+local overlapHooksInstalled = false
+
+local draggingCardIdx = nil
+local dropTargetSlot = nil
+
+local function IsForbiddenFrame(f)
+  if type(f) ~= "table" then return true end
+  if type(f.IsForbidden) == "function" then
+    local ok, isF = pcall(f.IsForbidden, f)
+    if ok and isF then
+      return true
+    end
+  end
+  return false
+end
+
+local function SafeIsShown(f)
+  if type(f) ~= "table" or type(f.IsShown) ~= "function" then return false end
+  if IsForbiddenFrame(f) then return false end
+  local ok, shown = pcall(f.IsShown, f)
+  return ok and shown and true or false
+end
+
+local function FramesOverlap(frameA, frameB)
+  if not SafeIsShown(frameA) or not SafeIsShown(frameB) then
+    return false
+  end
+  local okA, lA, rA, tA, bA = pcall(function()
+    return frameA:GetLeft(), frameA:GetRight(), frameA:GetTop(), frameA:GetBottom()
+  end)
+  local okB, lB, rB, tB, bB = pcall(function()
+    return frameB:GetLeft(), frameB:GetRight(), frameB:GetTop(), frameB:GetBottom()
+  end)
+  if not (okA and okB and lA and rA and tA and bA and lB and rB and tB and bB) then
+    return false
+  end
+  local scaleA = (type(frameA.GetEffectiveScale) == "function" and pcall(frameA.GetEffectiveScale, frameA) and frameA:GetEffectiveScale()) or 1
+  local scaleB = (type(frameB.GetEffectiveScale) == "function" and pcall(frameB.GetEffectiveScale, frameB) and frameB:GetEffectiveScale()) or 1
+  lA, rA, tA, bA = lA * scaleA, rA * scaleA, tA * scaleA, bA * scaleA
+  lB, rB, tB, bB = lB * scaleB, rB * scaleB, tB * scaleB, bB * scaleB
+
+  if rA < lB or rB < lA then
+    return false
+  end
+  if tA < bB or tB < bA then
+    return false
+  end
+  return true
+end
+
+-- Blizzard windows that make the Flow window collapse while they are open.
+-- In addition to this list, every panel registered in UIPanelWindows is watched.
+local OVERLAP_WATCH_FRAMES = {
+  "CharacterFrame", "PaperDollFrame", "ReputationFrame", "SkillFrame", "HonorFrame",
+  "SpellBookFrame", "PlayerTalentFrame", "TalentFrame", "GlyphFrame",
+  "QuestLogFrame", "QuestLogDetailFrame", "QuestFrame", "GossipFrame", "ItemTextFrame",
+  "MerchantFrame", "TradeFrame", "MailFrame", "InboxFrame", "SendMailFrame", "BankFrame", "GuildBankFrame",
+  "AuctionFrame", "TaxiFrame", "ClassTrainerFrame", "TrainerFrame", "TradeSkillFrame", "CraftFrame",
+  "FriendsFrame", "LFGParentFrame", "LFDParentFrame", "LFGFrame", "PVPFrame", "PVPParentFrame",
+  "ArenaFrame", "BattlefieldFrame", "GuildFrame", "GuildRegistrarFrame", "PetitionFrame", "TabardFrame",
+  "PetStableFrame", "BarberShopFrame", "ItemSocketingFrame", "AchievementFrame", "CalendarFrame",
+  "MacroFrame", "KeyBindingFrame", "InterfaceOptionsFrame", "VideoOptionsFrame", "AudioOptionsFrame",
+  "HelpFrame", "InspectFrame", "ChannelFrame", "ReforgingFrame", "WardrobeFrame",
+}
+
+-- never treated as a blocking window (Flow itself opens the world map)
+local OVERLAP_WATCH_EXCLUDE = {
+  WorldMapFrame = true,
+  TheFlowFrame = true,
+}
+
+local function IsBlockingWindowShown()
+  for _, name in ipairs(OVERLAP_WATCH_FRAMES) do
+    if not OVERLAP_WATCH_EXCLUDE[name] and SafeIsShown(_G[name]) then
+      return true
+    end
+  end
+  if type(_G.UIPanelWindows) == "table" then
+    for name in pairs(_G.UIPanelWindows) do
+      if type(name) == "string" and not OVERLAP_WATCH_EXCLUDE[name] and SafeIsShown(_G[name]) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Auto-collapse happens once when a blocking window gets opened (and the window is moved to the
+-- top-left corner). It is auto-expanded again as soon as no blocking window is open any more.
+-- Manual collapse / expand (the header button) is never repositioned and never overridden.
+function Flow:CheckOverlapAndAutoCollapse()
+  if not self:IsShown() or not TheFlowDB.shown then
+    return
+  end
+
+  if IsBlockingWindowShown() then
+    if not self.blockerActive then
+      self.blockerActive = true
+      if not TheFlowDB.collapsed then
+        TheFlowDB.autoCollapsed = true
+        TheFlowDB.collapsed = true
+        local point, relTo, relPoint, x, y = self:GetPoint(1)
+        if point then
+          self.autoMovedFrom = { point, relTo, relPoint, x, y }
+        end
+        self:ClearAllPoints()
+        self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+        self:ApplyCollapsedState()
+      end
+    end
+  else
+    self.blockerActive = false
+    if TheFlowDB.autoCollapsed then
+      TheFlowDB.autoCollapsed = false
+      if TheFlowDB.collapsed then
+        TheFlowDB.collapsed = false
+        local from = self.autoMovedFrom
+        self.autoMovedFrom = nil
+        if from then
+          self:ClearAllPoints()
+          self:SetPoint(from[1], from[2] or UIParent, from[3], from[4], from[5])
+        end
+        self:ApplyCollapsedState()
+      end
+    end
+  end
+end
+
+local overlapHooked = {}
+local function EnsureOverlapHooks()
+  local function hookByName(name)
+    if overlapHooked[name] or OVERLAP_WATCH_EXCLUDE[name] then return end
+    local f = _G[name]
+    if type(f) == "table" and not IsForbiddenFrame(f) and type(f.HookScript) == "function" then
+      overlapHooked[name] = true
+      pcall(function()
+        f:HookScript("OnShow", function() Flow:CheckOverlapAndAutoCollapse() end)
+        f:HookScript("OnHide", function() Flow:CheckOverlapAndAutoCollapse() end)
+      end)
+    end
+  end
+  for _, name in ipairs(OVERLAP_WATCH_FRAMES) do hookByName(name) end
+  if type(_G.UIPanelWindows) == "table" then
+    for name in pairs(_G.UIPanelWindows) do
+      if type(name) == "string" then hookByName(name) end
+    end
+  end
+end
+
+local function GetWorldMapCanvas()
+  if WorldMapFrame then
+    if WorldMapFrame.GetCanvas then
+      local c = WorldMapFrame:GetCanvas()
+      if c then return c end
+    end
+    if WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.Child then
+      return WorldMapFrame.ScrollContainer.Child
+    end
+  end
+  if _G.WorldMapDetailFrame then
+    return _G.WorldMapDetailFrame
+  end
+  return nil
+end
+
+local function SetBlobFrameState(frame, disableArea)
+  if type(frame) ~= "table" or IsForbiddenFrame(frame) then return end
+  if not frame._theFlowBlobHooked and type(frame.Show) == "function" then
+    frame._theFlowBlobHooked = true
+    hooksecurefunc(frame, "Show", function(f)
+      if IsForbiddenFrame(f) then return end
+      if TheFlowDB and TheFlowDB.disableBlizzardAreaHighlights then
+        pcall(f.SetAlpha, f, 0)
+        pcall(f.Hide, f)
+      end
+    end)
+  end
+  if disableArea then
+    if frame.SetAlpha then pcall(frame.SetAlpha, frame, 0) end
+    if frame.Hide then pcall(frame.Hide, frame) end
+  else
+    if frame.SetAlpha then pcall(frame.SetAlpha, frame, 1) end
+  end
+end
+
+function Flow:ApplyBlizzardAreaHighlightSetting()
+  local disableArea = TheFlowDB and TheFlowDB.disableBlizzardAreaHighlights and true or false
+
+  if SetCVar then
+    pcall(SetCVar, "questPOI", disableArea and "0" or "1")
+  end
+
+  local blobFrames = {
+    _G.QuestBlobOverlay,
+    _G.WorldMapBlobFrame,
+    _G.QuestPOIFrame,
+    _G.WorldMapFrame and _G.WorldMapFrame.QuestBlobFrame,
+  }
+  for _, bf in ipairs(blobFrames) do
+    SetBlobFrameState(bf, disableArea)
+  end
+
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) then
+    if WorldMapFrame.dataProviders then
+      for provider in pairs(WorldMapFrame.dataProviders) do
+        if type(provider) == "table" then
+          local okTpl, tpl = pcall(function()
+            return provider.pinTemplate or (type(provider.GetPinTemplate) == "function" and provider:GetPinTemplate() or nil)
+          end)
+          local isBlobProvider = (okTpl and tpl == "QuestBlobPinTemplate")
+            or (provider.QuestBlobPin ~= nil)
+          if isBlobProvider then
+            if provider.SetActive then
+              pcall(provider.SetActive, provider, not disableArea)
+            end
+            if disableArea and provider.RemoveAllData then
+              pcall(provider.RemoveAllData, provider)
+            elseif not disableArea and provider.RefreshAllData then
+              pcall(provider.RefreshAllData, provider)
+            end
+          end
+        end
+      end
+    end
+
+    if WorldMapFrame.pinPools and WorldMapFrame.pinPools["QuestBlobPinTemplate"] then
+      for pin in WorldMapFrame.pinPools["QuestBlobPinTemplate"]:EnumerateActive() do
+        SetBlobFrameState(pin, disableArea)
+      end
+    end
+
+    if WorldMapFrame.EnumeratePinsByTemplate then
+      local ok, iter, state, init = pcall(WorldMapFrame.EnumeratePinsByTemplate, WorldMapFrame, "QuestBlobPinTemplate")
+      if ok and iter then
+        for pin in iter, state, init do
+          SetBlobFrameState(pin, disableArea)
+        end
+      end
+    end
+  end
+end
+
+function Flow:ApplyBlizzardTrackerVisibility()
+  local show = (TheFlowDB.showBlizzardTracker ~= false)
+  local trackers = {
+    _G.ObjectiveTrackerFrame,
+    _G.QuestWatchFrame,
+  }
+  for _, frame in ipairs(trackers) do
+    if type(frame) == "table" and not IsForbiddenFrame(frame) then
+      if not frame._theFlowHooked and type(frame.Show) == "function" then
+        frame._theFlowHooked = true
+        hooksecurefunc(frame, "Show", function(f)
+          if IsForbiddenFrame(f) then return end
+          if TheFlowDB and TheFlowDB.showBlizzardTracker == false then
+            pcall(f.Hide, f)
+          end
+        end)
+      end
+      if show then
+        if frame.Show then pcall(frame.Show, frame) end
+      else
+        if frame.Hide then pcall(frame.Hide, frame) end
+      end
+    end
+  end
+end
+
+local function EnsureMapHooks()
+  if mapHooksInstalled then return end
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) then
+    mapHooksInstalled = true
+    WorldMapFrame:HookScript("OnShow", function()
+      Flow:ApplyBlizzardAreaHighlightSetting()
+    end)
+    if WorldMapFrame.SetMapID then
+      hooksecurefunc(WorldMapFrame, "SetMapID", function()
+        Flow:ApplyBlizzardAreaHighlightSetting()
+      end)
+    end
+    if WorldMapFrame.OnMapChanged then
+      hooksecurefunc(WorldMapFrame, "OnMapChanged", function()
+        Flow:ApplyBlizzardAreaHighlightSetting()
+      end)
+    end
+  end
+end
+
+function Flow:ApplyDefaultAnchor()
+  TheFlowDB.point = "TOPLEFT"
+  TheFlowDB.relPoint = "TOPLEFT"
+  TheFlowDB.x = 16
+  TheFlowDB.y = -116
+  self:ClearAllPoints()
+  self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+end
+
+function Flow:ClearMapHighlight()
+  for _, cell in ipairs(mapAreaFills) do
+    cell:Hide()
+  end
+  if mapAreaOverlay then
+    mapAreaOverlay:Hide()
+  end
+  for _, mark in ipairs(mapSpecificMarks) do
+    mark:Hide()
+  end
+  if mapSpecificOverlay then
+    mapSpecificOverlay:Hide()
+  end
+
+  if highlightedQuestID and type(_G.QuestieMap) == "table" and type(_G.QuestieMap.questIdFrames) == "table" then
+    local frames = _G.QuestieMap.questIdFrames[highlightedQuestID]
+    if type(frames) == "table" then
+      for _, frameName in pairs(frames) do
+        local f = (type(frameName) == "string") and _G[frameName] or frameName
+        if type(f) == "table" and not IsForbiddenFrame(f) and f.SetScale then
+          pcall(f.SetScale, f, 1.0)
+          if f.texture and f.texture.SetVertexColor then
+            pcall(f.texture.SetVertexColor, f.texture, 1, 1, 1, 1)
+          end
+        end
+      end
+    end
+  end
+
+  if C_SuperTrack and C_SuperTrack.SetSuperTrackedQuestID and highlightedQuestID then
+    pcall(C_SuperTrack.SetSuperTrackedQuestID, prevSuperTrackedQuestID or 0)
+  end
+
+  highlightedQuestID = nil
+  prevSuperTrackedQuestID = nil
+end
+
+function Flow:HighlightQuestOnMap(q, forceOpenMap)
+  if forceOpenMap then
+    if C_Map and C_Map.OpenWorldMap and q and q.uiMapID then
+      pcall(C_Map.OpenWorldMap, q.uiMapID)
+    else
+      if ToggleWorldMap and not SafeIsShown(WorldMapFrame) then
+        pcall(ToggleWorldMap)
+      elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
+        pcall(WorldMapFrame.Show, WorldMapFrame)
+      end
+      if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and q and q.uiMapID then
+        pcall(WorldMapFrame.SetMapID, WorldMapFrame, q.uiMapID)
+      end
+    end
+    self:ApplyBlizzardAreaHighlightSetting()
+  end
+
+  self:ClearMapHighlight()
+  if not q then
+    return
+  end
+
+  highlightedQuestID = q.questID
+
+  if (q.status == "InProgress" or q.status == "TurnIn" or q.status == "Failed") and C_SuperTrack and C_SuperTrack.SetSuperTrackedQuestID then
+    if C_SuperTrack.GetSuperTrackedQuestID then
+      prevSuperTrackedQuestID = C_SuperTrack.GetSuperTrackedQuestID()
+    end
+    pcall(C_SuperTrack.SetSuperTrackedQuestID, q.questID)
+  end
+
+  if type(_G.QuestieMap) == "table" and type(_G.QuestieMap.questIdFrames) == "table" then
+    local frames = _G.QuestieMap.questIdFrames[q.questID]
+    if type(frames) == "table" then
+      for _, frameName in pairs(frames) do
+        local f = (type(frameName) == "string") and _G[frameName] or frameName
+        if type(f) == "table" and not IsForbiddenFrame(f) and f.SetScale then
+          pcall(f.SetScale, f, 1.45)
+          if f.texture and f.texture.SetVertexColor then
+            pcall(f.texture.SetVertexColor, f.texture, 0.2, 1.0, 0.35, 1.0)
+          end
+        end
+      end
+    end
+  end
+
+  local canvas = GetWorldMapCanvas()
+  if not canvas or IsForbiddenFrame(canvas) then
+    return
+  end
+
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.GetMapID and q.uiMapID and WorldMapFrame:GetMapID() ~= q.uiMapID then
+    return
+  end
+
+  local cw = canvas:GetWidth()
+  local ch = canvas:GetHeight()
+  if not cw or cw <= 0 or not ch or ch <= 0 then
+    return
+  end
+
+  -- Merge the quest's own area coords + chain-locked quest area coords (amber tint for chain-locked)
+  local areaCoords = {}
+  local lockedOnly = (q.status == "ChainLocked")
+  for _, pt in ipairs(q.mapCoords or {}) do
+    areaCoords[#areaCoords + 1] = { x = pt.x, y = pt.y, locked = lockedOnly }
+  end
+  for _, pt in ipairs(q.chainLockedCoords or {}) do
+    areaCoords[#areaCoords + 1] = { x = pt.x, y = pt.y, locked = true }
+  end
+
+  if #areaCoords > 0 then
+    if not mapAreaOverlay then
+      mapAreaOverlay = CreateFrame("Frame", nil, canvas)
+      mapAreaOverlay:SetAllPoints(canvas)
+      mapAreaOverlay:SetFrameStrata("FULLSCREEN")
+      mapAreaOverlay:SetFrameLevel(960)
+    end
+    mapAreaOverlay:SetParent(canvas)
+    mapAreaOverlay:SetAllPoints(canvas)
+    mapAreaOverlay:Show()
+
+    -- blue area highlight (50% transparent)
+    local r, g, b, a = 0.00, 0.35, 1.00, 0.50
+
+    -- finer grid + soft (feathered) rim so the edges of the area are smooth instead of blocky
+    local GRID_COLS = 200
+    local GRID_ROWS = 134
+    local RADIUS_X = 3.2
+    local RADIUS_Y = 4.6
+    local INNER = 0.78  -- fully opaque up to this fraction of the radius
+    local OUTER = 1.12  -- fades to transparent at this fraction
+    local filledCells = {}
+
+    for _, pt in ipairs(areaCoords) do
+      local cMin = math.max(1, math.floor(((pt.x - RADIUS_X * OUTER) / 100) * GRID_COLS))
+      local cMax = math.min(GRID_COLS, math.ceil(((pt.x + RADIUS_X * OUTER) / 100) * GRID_COLS))
+      local rMin = math.max(1, math.floor(((pt.y - RADIUS_Y * OUTER) / 100) * GRID_ROWS))
+      local rMax = math.min(GRID_ROWS, math.ceil(((pt.y + RADIUS_Y * OUTER) / 100) * GRID_ROWS))
+      for gy = rMin, rMax do
+        local cyPct = ((gy - 0.5) / GRID_ROWS) * 100
+        local dyNorm = (cyPct - pt.y) / RADIUS_Y
+        for gx = cMin, cMax do
+          local cxPct = ((gx - 0.5) / GRID_COLS) * 100
+          local dxNorm = (cxPct - pt.x) / RADIUS_X
+          local d = math.sqrt(dxNorm * dxNorm + dyNorm * dyNorm)
+          if d < OUTER then
+            local t = (d - INNER) / (OUTER - INNER)
+            if t < 0 then t = 0 end
+            local f = 1 - t * t * (3 - 2 * t) -- smoothstep falloff
+            if f > 0.03 then
+              local key = gy * 1000 + gx
+              local existing = filledCells[key]
+              if existing then
+                if f > existing.f then existing.f = f end -- overlapping points merge without darker seams
+                if not pt.locked then existing.locked = false end
+              else
+                filledCells[key] = { gx = gx, gy = gy, f = f, locked = pt.locked and true or false }
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local cellIdx = 0
+    for _, cell in pairs(filledCells) do
+      cellIdx = cellIdx + 1
+      local tex = mapAreaFills[cellIdx]
+      if not tex then
+        tex = mapAreaOverlay:CreateTexture(nil, "ARTWORK")
+        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
+        if tex.SetSnapToPixelGrid then
+          tex:SetSnapToPixelGrid(true)
+          tex:SetTexelSnappingBias(0)
+        end
+        mapAreaFills[cellIdx] = tex
+      end
+      local xLeft = math.floor(((cell.gx - 1) / GRID_COLS) * cw + 0.5)
+      local xRight = math.floor((cell.gx / GRID_COLS) * cw + 0.5)
+      local yTop = math.floor(((cell.gy - 1) / GRID_ROWS) * ch + 0.5)
+      local yBottom = math.floor((cell.gy / GRID_ROWS) * ch + 0.5)
+
+      tex:SetParent(mapAreaOverlay)
+      tex:ClearAllPoints()
+      tex:SetPoint("TOPLEFT", canvas, "TOPLEFT", xLeft, -yTop)
+      tex:SetPoint("BOTTOMRIGHT", canvas, "TOPLEFT", xRight, -yBottom)
+      if cell.locked then
+        tex:SetVertexColor(1.0, 0.65, 0.0, 0.42 * cell.f)
+      else
+        tex:SetVertexColor(r, g, b, a * cell.f)
+      end
+      tex:Show()
+    end
+  end
+
+  if type(q.specificCoords) == "table" and #q.specificCoords > 0 then
+    if not mapSpecificOverlay then
+      mapSpecificOverlay = CreateFrame("Frame", nil, canvas)
+      mapSpecificOverlay:SetFrameStrata("FULLSCREEN")
+      mapSpecificOverlay:SetFrameLevel(966)
+    end
+    mapSpecificOverlay:SetParent(canvas)
+    mapSpecificOverlay:SetAllPoints(canvas)
+    mapSpecificOverlay:Show()
+
+    for i, pt in ipairs(q.specificCoords) do
+      local tex = mapSpecificMarks[i]
+      if not tex then
+        tex = mapSpecificOverlay:CreateTexture(nil, "OVERLAY")
+        tex:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+        tex:SetSize(18, 18)
+        mapSpecificMarks[i] = tex
+      end
+      local sx = (pt.x / 100) * cw
+      local sy = (pt.y / 100) * ch
+      tex:SetParent(mapSpecificOverlay)
+      tex:ClearAllPoints()
+      tex:SetPoint("CENTER", canvas, "TOPLEFT", sx, -sy)
+      tex:SetVertexColor(1.0, 0.0, 0.0, 1.0)
+      tex:Show()
+    end
+  end
+end
+
+function Flow:SetSpinnerMode(mode, duration)
+  self.spinnerMode = mode
+  self.spinnerDuration = duration or 4.0
+  self.spinnerElapsed = 0
+  if mode == "FAST" then
+    self.spinnerAngle = 0
+    if self.spinnerFrame then
+      self.spinnerFrame:Show()
+    end
+  else
+    if self.spinnerFrame then
+      self.spinnerFrame:Hide()
+    end
+  end
+end
+
+function Flow:UpdateSpinnerVisual(elapsed)
+  if not self.spinnerTex or self.spinnerMode ~= "FAST" then return end
+  self.spinnerAngle = ((self.spinnerAngle or 0) - elapsed * 720) % 360
+  self.spinnerTex:SetVertexColor(1.0, 0.82, 0.15, 1.0)
+  self.spinnerTex:SetRotation(math.rad(self.spinnerAngle))
+end
+
+local function CreateHeaderIconButton(parent, size, iconTexture)
+  local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  btn:SetSize(size, size)
+  if btn.SetBackdrop then
+    btn:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 8, edgeSize = 8,
+      insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    btn:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
+    btn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
+  end
+  local icon = btn:CreateTexture(nil, "ARTWORK")
+  icon:SetPoint("TOPLEFT", 3, -3)
+  icon:SetPoint("BOTTOMRIGHT", -3, 3)
+  icon:SetTexture(iconTexture)
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  btn.icon = icon
+
+  -- Checkmark badge (used by the quest-chain toggle button)
+  local check = btn:CreateTexture(nil, "OVERLAY")
+  check:SetSize(12, 12)
+  check:SetPoint("BOTTOMRIGHT", 2, -2)
+  check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+  check:Hide()
+  btn.check = check
+
+  local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 0.82, 0, 0.22)
+  return btn
+end
+
+function Flow:UpdateHeaderToggleButtons()
+  if self.futureStepsToggleBtn then
+    local hideFuture = TheFlowDB.hideFutureSteps and true or false
+    if self.futureStepsToggleBtn.icon then
+      self.futureStepsToggleBtn.icon:SetVertexColor(hideFuture and 0.45 or 1.0, hideFuture and 0.45 or 1.0, hideFuture and 0.45 or 1.0, 1.0)
+    end
+  end
+  if self.chainNextToggleBtn then
+    local hideChain = TheFlowDB.hideChainNext and true or false
+    if self.chainNextToggleBtn.icon then
+      self.chainNextToggleBtn.icon:SetVertexColor(hideChain and 0.45 or 1.0, hideChain and 0.45 or 1.0, hideChain and 0.45 or 1.0, 1.0)
+    end
+    if self.chainNextToggleBtn.check then
+      if hideChain then self.chainNextToggleBtn.check:Hide() else self.chainNextToggleBtn.check:Show() end
+    end
+  end
+  if self.collapseBtn then
+    local collapsed = TheFlowDB.collapsed and true or false
+    if self.collapseBtn.icon then
+      self.collapseBtn.icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+      self.collapseBtn.icon:SetTexCoord(0, 1, 0, 1)
+    end
+  end
+  if self.ignoredViewBtn then
+    if self.ignoredViewBtn.SetBackdropBorderColor then
+      if self.showingIgnoredView then
+        self.ignoredViewBtn:SetBackdropBorderColor(1.0, 0.82, 0.15, 1.0)
+      else
+        self.ignoredViewBtn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
+      end
+    end
+  end
+end
+
+function Flow:ApplyCollapsedState()
+  local collapsed = TheFlowDB.collapsed and true or false
+  self:UpdateHeaderToggleButtons()
+  if self.scrollFrame then
+    if collapsed then
+      self.scrollFrame:Hide()
+      if self.scrollBar then self.scrollBar:Hide() end
+      self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+      self:SetHeight(38)
+    else
+      self.scrollFrame:Show()
+      self:RenderAllCards()
+    end
+  end
+end
+
+function Flow:ApplyFontSize()
+  local size = TheFlowDB.fontSize or 12
+  if size < MIN_FONT_SIZE then size = MIN_FONT_SIZE end
+  if size > MAX_FONT_SIZE then size = MAX_FONT_SIZE end
+  TheFlowDB.fontSize = size
+
+  local fontPath, _, flags = GameFontHighlightSmall:GetFont()
+  if self.cardBoxes then
+    for _, box in ipairs(self.cardBoxes) do
+      if box.questButtons then
+        for _, btn in ipairs(box.questButtons) do
+          if btn.text then
+            btn.text:SetFont(fontPath, size, flags)
+          end
+        end
+      end
+    end
+  end
+end
+
+local function EnsureDropIndicator(parent)
+  if Flow.dropIndicator then
+    Flow.dropIndicator:SetParent(parent)
+    return Flow.dropIndicator
+  end
+  local bar = CreateFrame("Frame", nil, parent)
+  bar:SetSize(CARD_WIDTH - 6, 4)
+  bar:SetFrameLevel(200)
+  local tex = bar:CreateTexture(nil, "OVERLAY")
+  tex:SetAllPoints()
+  tex:SetTexture("Interface\\Buttons\\WHITE8x8")
+  tex:SetVertexColor(0.25, 0.88, 0.55, 0.95)
+  bar.tex = tex
+  bar:Hide()
+  Flow.dropIndicator = bar
+  return bar
+end
+
+local function HideDropIndicator()
+  if Flow.dropIndicator then
+    Flow.dropIndicator:Hide()
+  end
+end
+
+local function ComputeDropSlotFromCursor()
+  local cards = Flow.currentCards or {}
+  local count = #cards
+  if count == 0 or not Flow.contentFrame then return 1 end
+  local _, cy = GetCursorPosition()
+  local scale = Flow.contentFrame:GetEffectiveScale() or 1
+  local mouseY = cy / scale
+
+  for i = 1, count do
+    local box = Flow.cardBoxes[i]
+    if box and box:IsShown() then
+      local top = box:GetTop()
+      local bottom = box:GetBottom()
+      if top and bottom then
+        local mid = (top + bottom) * 0.5
+        if mouseY >= mid then
+          return i
+        end
+      end
+    end
+  end
+  return count + 1
+end
+
+local function UpdateDropIndicatorVisual(slot)
+  local bar = EnsureDropIndicator(Flow.contentFrame)
+  local cards = Flow.currentCards or {}
+  if #cards == 0 or not slot then
+    bar:Hide()
+    return
+  end
+  local targetBox = Flow.cardBoxes[math.min(slot, #cards)]
+  if not targetBox or not targetBox:IsShown() then
+    bar:Hide()
+    return
+  end
+  bar:ClearAllPoints()
+  if slot <= #cards then
+    bar:SetPoint("BOTTOMLEFT", targetBox, "TOPLEFT", 0, 2)
+  else
+    bar:SetPoint("TOPLEFT", targetBox, "BOTTOMLEFT", 0, -2)
+  end
+  bar:Show()
+end
+
+local function GetStandardChatClearanceHeight()
+  local screenH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 768
+  local defaultChatTop = 215
+  local chatFrame = _G.ChatFrame1
+  if SafeIsShown(chatFrame) and chatFrame.GetTop then
+    local ok, top = pcall(chatFrame.GetTop, chatFrame)
+    if ok and type(top) == "number" and top > 0 then
+      defaultChatTop = math.max(defaultChatTop, math.ceil(top + 16))
+    end
+  end
+  local safeMaxH = screenH - defaultChatTop - 24
+  return math.max(150, math.min(math.floor(screenH * 0.62), safeMaxH))
+end
+
+function Flow:CreateUI()
+  if self.uiCreated then return end
+  self.uiCreated = true
+
+  self:SetSize(WINDOW_WIDTH_NO_SCROLL, 280)
+  self:SetFrameStrata("DIALOG")
+  self:SetClampedToScreen(true)
+  self:ClearAllPoints()
+  if TheFlowDB.userMoved then
+    self:SetPoint(TheFlowDB.point or "TOPLEFT", UIParent, TheFlowDB.relPoint or "TOPLEFT", TheFlowDB.x or 16, TheFlowDB.y or -116)
+  else
+    self:ApplyDefaultAnchor()
+  end
+
+  if self.SetBackdrop then
+    self:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    self:SetBackdropColor(0.06, 0.07, 0.09, 0.0)
+    self:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+  end
+
+  self:SetMovable(true)
+  self:EnableMouse(true)
+  self:RegisterForDrag("LeftButton")
+  self:SetScript("OnDragStart", self.StartMoving)
+  self:SetScript("OnDragStop", function(frame)
+    frame:StopMovingOrSizing()
+    local left = frame:GetLeft() or 16
+    local top = frame:GetTop()
+    local screenTop = (UIParent and UIParent.GetTop and UIParent:GetTop()) or 768
+    local yOff = top and (top - screenTop) or -116
+    TheFlowDB.userMoved = true
+    TheFlowDB.point = "TOPLEFT"
+    TheFlowDB.relPoint = "TOPLEFT"
+    TheFlowDB.x = left
+    TheFlowDB.y = yOff
+    Flow.autoMovedFrom = nil
+    Flow:CheckOverlapAndAutoCollapse()
+  end)
+
+  self.title = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  self.title:SetPoint("TOPLEFT", 12, -10)
+  self.title:SetPoint("RIGHT", -130, 0)
+  self.title:SetJustifyH("LEFT")
+  self.title:SetWordWrap(false)
+  self.title:SetText(string.format(L_ZONE_FMT, L_LOADING_DB))
+
+  local spinnerFrame = CreateFrame("Frame", nil, self)
+  spinnerFrame:SetSize(16, 16)
+  spinnerFrame:SetPoint("LEFT", self.title, "RIGHT", 4, 0)
+  spinnerFrame:EnableMouse(true)
+
+  local spinnerBg = spinnerFrame:CreateTexture(nil, "BACKGROUND")
+  spinnerBg:SetAllPoints()
+  spinnerBg:SetTexture("Interface\\COMMON\\StreamBackground")
+  spinnerBg:SetVertexColor(0.25, 0.30, 0.38, 0.65)
+
+  local spinnerTex = spinnerFrame:CreateTexture(nil, "ARTWORK")
+  spinnerTex:SetAllPoints()
+  spinnerTex:SetTexture("Interface\\COMMON\\StreamCircle")
+  spinnerTex:SetVertexColor(1.0, 0.82, 0.15, 1.0)
+  self.spinnerTex = spinnerTex
+  self.spinnerFrame = spinnerFrame
+
+  spinnerFrame:SetScript("OnEnter", function(sf)
+    GameTooltip:SetOwner(sf, "ANCHOR_TOP")
+    GameTooltip:AddLine("|cffffd100" .. L_LOADING_DB .. "|r")
+    GameTooltip:Show()
+  end)
+  spinnerFrame:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+  end)
+
+  local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
+  collapseBtn:SetPoint("TOPRIGHT", -6, -7)
+  collapseBtn:SetScript("OnClick", function()
+    -- manual toggle: cancels any pending auto-expand and never repositions the window
+    Flow.autoCollapsedByOverlap = false
+    Flow.autoMovedFrom = nil
+    TheFlowDB.autoCollapsed = false
+    TheFlowDB.collapsed = not (TheFlowDB.collapsed and true or false)
+    self:ApplyCollapsedState()
+  end)
+  collapseBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+    GameTooltip:AddLine(L.COLLAPSE_TIP)
+    GameTooltip:Show()
+  end)
+  collapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  self.collapseBtn = collapseBtn
+
+  local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
+  ignoredViewBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
+  ignoredViewBtn:SetScript("OnClick", function()
+    self.showingIgnoredView = not self.showingIgnoredView
+    self:UpdateHeaderToggleButtons()
+    self:RenderAllCards()
+  end)
+  ignoredViewBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+    GameTooltip:AddLine(L.IGNORED_VIEW_TIP)
+    GameTooltip:Show()
+  end)
+  ignoredViewBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  self.ignoredViewBtn = ignoredViewBtn
+
+  local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
+  futureStepsToggleBtn:SetPoint("RIGHT", ignoredViewBtn, "LEFT", -4, 0)
+  futureStepsToggleBtn:SetScript("OnClick", function()
+    TheFlowDB.hideFutureSteps = not (TheFlowDB.hideFutureSteps and true or false)
+    self:UpdateHeaderToggleButtons()
+    self:RenderAllCards()
+  end)
+  futureStepsToggleBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+    GameTooltip:AddLine(L.FUTURE_TIP)
+    GameTooltip:Show()
+  end)
+  futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  self.futureStepsToggleBtn = futureStepsToggleBtn
+
+  local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\Icons\INV_Misc_Book_09")
+  chainNextToggleBtn:SetPoint("RIGHT", futureStepsToggleBtn, "LEFT", -4, 0)
+  chainNextToggleBtn:SetScript("OnClick", function()
+    TheFlowDB.hideChainNext = not (TheFlowDB.hideChainNext and true or false)
+    self:UpdateHeaderToggleButtons()
+    self:RenderAllCards()
+  end)
+  chainNextToggleBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+    GameTooltip:AddLine(L.CHAIN_NEXT_TIP)
+    GameTooltip:Show()
+  end)
+  chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  self.chainNextToggleBtn = chainNextToggleBtn
+
+  self:UpdateHeaderToggleButtons()
+
+  local scrollFrame = CreateFrame("ScrollFrame", "TheFlowScrollFrame", self, "UIPanelScrollFrameTemplate")
+  scrollFrame:SetPoint("TOPLEFT", 10, -38)
+  scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
+
+  local scrollBar = scrollFrame.ScrollBar or _G["TheFlowScrollFrameScrollBar"]
+  if scrollBar then
+    scrollBar:ClearAllPoints()
+    scrollBar:SetPoint("TOPRIGHT", self, "TOPRIGHT", -8, -54)
+    scrollBar:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -8, 24)
+    scrollBar:Hide()
+  end
+  self.scrollBar = scrollBar
+
+  local contentFrame = CreateFrame("Frame", "TheFlowContentFrame", scrollFrame)
+  contentFrame:SetWidth(CARD_WIDTH)
+  contentFrame:SetHeight(200)
+  scrollFrame:SetScrollChild(contentFrame)
+
+  scrollFrame:EnableMouseWheel(true)
+  scrollFrame:SetScript("OnMouseWheel", function(sf, delta)
+    if not self.scrollBar or not self.scrollBar:IsShown() then
+      sf:SetVerticalScroll(0)
+      return
+    end
+    local cur = sf:GetVerticalScroll() or 0
+    local maxScroll = math.max(0, (contentFrame:GetHeight() or 0) - (sf:GetHeight() or 0))
+    local nextVal = math.max(0, math.min(maxScroll, cur - (delta * 36)))
+    sf:SetVerticalScroll(nextVal)
+  end)
+
+  self.scrollFrame = scrollFrame
+  self.scrollChild = contentFrame
+  self.contentFrame = contentFrame
+  self.cardBoxes = {}
+  self.sectionHeaders = {}
+  self:ApplyFontSize()
+  self:ApplyBlizzardTrackerVisibility()
+  self:ApplyBlizzardAreaHighlightSetting()
+  self:SetSpinnerMode("FAST", 1.5)
+  EnsureMapHooks()
+  EnsureOverlapHooks()
+end
+
+function Flow:UpdateScrollbarVisibility(contentHeight)
+  if not self.scrollFrame then return end
+  if TheFlowDB.collapsed then
+    if self.scrollBar then self.scrollBar:Hide() end
+    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    return
+  end
+  local viewH = self.scrollFrame:GetHeight() or 0
+  local needsScroll = (contentHeight or 0) > (viewH + 1)
+  if needsScroll then
+    self:SetWidth(WINDOW_WIDTH_WITH_SCROLL)
+    self.scrollFrame:ClearAllPoints()
+    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
+    self.scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
+    if self.scrollBar then
+      self.scrollBar:Show()
+    end
+  else
+    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    self.scrollFrame:ClearAllPoints()
+    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
+    self.scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
+    self.scrollFrame:SetVerticalScroll(0)
+    if self.scrollBar then
+      self.scrollBar:Hide()
+    end
+  end
+end
+
+local function GetBlizzardQuestColorHex(questLevel, isPassiveStep)
+  if isPassiveStep then
+    return "|cff7a828e"
+  end
+  if type(GetQuestDifficultyColor) == "function" and questLevel and questLevel > 0 then
+    local c = GetQuestDifficultyColor(questLevel)
+    if c and c.r and c.g and c.b then
+      return string.format("|cff%02x%02x%02x", math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5), math.floor(c.b * 255 + 0.5))
+    end
+  end
+  return "|cffffd100"
+end
+
+local function ApplyCardVisualStyle(box, isActiveCard, showDragBar)
+  if not box or not box.SetBackdropColor then return end
+  if isActiveCard then
+    box:SetBackdropColor(0.12, 0.14, 0.19, 0.95)
+    box:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.90)
+  else
+    box:SetBackdropColor(0.08, 0.09, 0.11, 0.72)
+    box:SetBackdropBorderColor(0.24, 0.27, 0.33, 0.65)
+  end
+
+  if box.dragHandle then
+    if showDragBar then
+      box.dragHandle:Show()
+      if isActiveCard then
+        box.dragHandle.bg:SetVertexColor(0.22, 0.26, 0.35, 0.85)
+        box.dragHandle.sep:SetVertexColor(0.55, 0.62, 0.75, 0.75)
+        for _, dot in ipairs(box.dragHandle.gripDots) do
+          dot:SetVertexColor(0.85, 0.88, 0.95, 0.90)
+        end
+      else
+        box.dragHandle.bg:SetVertexColor(0.16, 0.19, 0.25, 0.70)
+        box.dragHandle.sep:SetVertexColor(0.30, 0.34, 0.42, 0.60)
+        for _, dot in ipairs(box.dragHandle.gripDots) do
+          dot:SetVertexColor(0.65, 0.70, 0.78, 0.75)
+        end
+      end
+    else
+      box.dragHandle:Hide()
+    end
+  end
+end
+
+local function BeginCardDrag(box, cardIndex)
+  if Flow.showingIgnoredView then return end
+  if TheFlowDB and TheFlowDB.hideFutureSteps then return end
+  if not box or not Flow.currentCards or not Flow.currentCards[cardIndex] then return end
+  draggingCardIdx = cardIndex
+  dropTargetSlot = cardIndex
+  box:SetFrameStrata("TOOLTIP")
+  box:SetFrameLevel(500)
+  if box.SetBackdropColor then
+    box:SetBackdropColor(0.18, 0.22, 0.30, 0.98)
+    box:SetBackdropBorderColor(1.0, 0.82, 0.15, 1.0)
+  end
+  if box.dragHandle and box.dragHandle:IsShown() then
+    box.dragHandle.bg:SetVertexColor(0.35, 0.30, 0.12, 0.95)
+    for _, dot in ipairs(box.dragHandle.gripDots) do
+      dot:SetVertexColor(1.0, 0.82, 0.15, 1.0)
+    end
+  end
+  box:SetScript("OnUpdate", function(dragBox)
+    local _, cy = GetCursorPosition()
+    local scale = dragBox:GetEffectiveScale() or 1
+    local targetY = cy / scale
+    if dragBox._dragStartCursorY and dragBox._dragStartTop then
+      local deltaY = targetY - dragBox._dragStartCursorY
+      dragBox:ClearAllPoints()
+      dragBox:SetPoint("TOPLEFT", Flow.contentFrame, "TOPLEFT", 0, dragBox._dragStartTop + deltaY)
+    end
+    dropTargetSlot = ComputeDropSlotFromCursor()
+    UpdateDropIndicatorVisual(dropTargetSlot)
+  end)
+end
+
+local function EndCardDrag(box)
+  if not box then return end
+  box:SetScript("OnUpdate", nil)
+  box:SetFrameStrata("DIALOG")
+  HideDropIndicator()
+
+  local srcIdx = draggingCardIdx
+  local dstSlot = dropTargetSlot
+  draggingCardIdx = nil
+  dropTargetSlot = nil
+
+  if srcIdx and dstSlot and Flow.currentCards and #Flow.currentCards > 1 then
+    local movedCard = table.remove(Flow.currentCards, srcIdx)
+    if movedCard then
+      local insertIdx = dstSlot
+      if srcIdx < dstSlot then
+        insertIdx = dstSlot - 1
+      end
+      insertIdx = math.max(1, math.min(#Flow.currentCards + 1, insertIdx))
+      table.insert(Flow.currentCards, insertIdx, movedCard)
+      local foundActive = false
+      for _, c in ipairs(Flow.currentCards) do
+        if not c.isUserPassive and (not foundActive or c.inProximity) then
+          foundActive = true
+          c.isActive = true
+          c.isPassive = false
+        else
+          c.isActive = false
+          c.isPassive = true
+        end
+      end
+      Flow:PersistCustomOrderFromCards(Flow.currentCards)
+      Flow:RenderAllCards()
+      return
+    end
+  end
+  Flow:RenderAllCards()
+end
+
+function Flow:GetOrCreateSectionHeader(idx)
+  if self.sectionHeaders[idx] then
+    return self.sectionHeaders[idx]
+  end
+  local hdr = CreateFrame("Frame", nil, self.contentFrame)
+  hdr:SetSize(CARD_WIDTH, 16)
+  local lbl = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  lbl:SetPoint("LEFT", 4, 0)
+  lbl:SetJustifyH("LEFT")
+  hdr.label = lbl
+
+  local line = hdr:CreateTexture(nil, "ARTWORK")
+  line:SetHeight(1)
+  line:SetPoint("LEFT", lbl, "RIGHT", 6, 0)
+  line:SetPoint("RIGHT", hdr, "RIGHT", -4, 0)
+  line:SetTexture("Interface\\Buttons\\WHITE8x8")
+  line:SetVertexColor(0.35, 0.40, 0.48, 0.55)
+  hdr.line = line
+
+  self.sectionHeaders[idx] = hdr
+  return hdr
+end
+
+function Flow:GetOrCreateCardBox(cardIndex)
+  if self.cardBoxes[cardIndex] then
+    return self.cardBoxes[cardIndex]
+  end
+  local box = CreateFrame("Frame", nil, self.contentFrame, "BackdropTemplate")
+  box:SetWidth(CARD_WIDTH)
+  box:EnableMouse(true)
+  if box.SetBackdrop then
+    box:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 8, edgeSize = 10,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+  end
+
+  local dragHandle = CreateFrame("Frame", nil, box)
+  dragHandle:SetWidth(DRAG_HANDLE_WIDTH)
+  dragHandle:SetPoint("TOPLEFT", box, "TOPLEFT", 3, -3)
+  dragHandle:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 3, 3)
+  dragHandle:EnableMouse(true)
+  dragHandle:RegisterForDrag("LeftButton")
+
+  local handleBg = dragHandle:CreateTexture(nil, "BACKGROUND")
+  handleBg:SetAllPoints()
+  handleBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+  handleBg:SetVertexColor(0.16, 0.19, 0.25, 0.70)
+  dragHandle.bg = handleBg
+
+  local handleHl = dragHandle:CreateTexture(nil, "HIGHLIGHT")
+  handleHl:SetAllPoints()
+  handleHl:SetTexture("Interface\\Buttons\\WHITE8x8")
+  handleHl:SetVertexColor(1.0, 0.82, 0.15, 0.22)
+  dragHandle.hl = handleHl
+
+  local handleSep = dragHandle:CreateTexture(nil, "ARTWORK")
+  handleSep:SetWidth(1)
+  handleSep:SetPoint("TOPRIGHT", dragHandle, "TOPRIGHT", 0, 0)
+  handleSep:SetPoint("BOTTOMRIGHT", dragHandle, "BOTTOMRIGHT", 0, 0)
+  handleSep:SetTexture("Interface\\Buttons\\WHITE8x8")
+  handleSep:SetVertexColor(0.30, 0.34, 0.42, 0.60)
+  dragHandle.sep = handleSep
+
+  dragHandle.gripDots = {}
+  local dotOffsets = {
+    { -3, 5 }, { 3, 5 },
+    { -3, 0 }, { 3, 0 },
+    { -3, -5 }, { 3, -5 },
+  }
+  for i, off in ipairs(dotOffsets) do
+    local dot = dragHandle:CreateTexture(nil, "OVERLAY")
+    dot:SetSize(2, 2)
+    dot:SetPoint("CENTER", dragHandle, "CENTER", off[1], off[2])
+    dot:SetTexture("Interface\\Buttons\\WHITE8x8")
+    dot:SetVertexColor(0.65, 0.70, 0.78, 0.75)
+    dragHandle.gripDots[i] = dot
+  end
+
+  dragHandle:SetScript("OnEnter", function(selfHandle)
+    GameTooltip:SetOwner(selfHandle, "ANCHOR_LEFT")
+    GameTooltip:AddLine(L_DRAG_CARD)
+    GameTooltip:Show()
+  end)
+  dragHandle:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+  end)
+  dragHandle:SetScript("OnDragStart", function()
+    local _, cy = GetCursorPosition()
+    local scale = box:GetEffectiveScale() or 1
+    box._dragStartCursorY = cy / scale
+    box._dragStartTop = box._baseTopOffset and (-box._baseTopOffset) or 0
+    BeginCardDrag(box, box.cardIndex)
+  end)
+  dragHandle:SetScript("OnDragStop", function()
+    box._dragStartCursorY = nil
+    box._dragStartTop = nil
+    EndCardDrag(box)
+  end)
+  dragHandle:SetScript("OnMouseDown", function(_, button)
+    if button == "RightButton" and box.cardKey and not Flow.showingIgnoredView then
+      Flow:ToggleCardPassive(box.cardKey)
+      return
+    end
+    if button == "LeftButton" and draggingCardIdx == nil then
+      local _, cy = GetCursorPosition()
+      local scale = box:GetEffectiveScale() or 1
+      box._dragStartCursorY = cy / scale
+      box._dragStartTop = box._baseTopOffset and (-box._baseTopOffset) or 0
+      BeginCardDrag(box, box.cardIndex)
+    end
+  end)
+  dragHandle:SetScript("OnMouseUp", function(_, button)
+    if button == "LeftButton" and draggingCardIdx == box.cardIndex then
+      box._dragStartCursorY = nil
+      box._dragStartTop = nil
+      EndCardDrag(box)
+    end
+  end)
+
+  box.dragHandle = dragHandle
+
+  local ignoreBtn = CreateFrame("Button", nil, box)
+  ignoreBtn:SetSize(20, 20)
+  ignoreBtn:SetPoint("TOPRIGHT", box, "TOPRIGHT", -6, -6)
+  local igIcon = ignoreBtn:CreateTexture(nil, "ARTWORK")
+  igIcon:SetAllPoints()
+  igIcon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+  ignoreBtn.icon = igIcon
+  local igHl = ignoreBtn:CreateTexture(nil, "HIGHLIGHT")
+  igHl:SetAllPoints()
+  igHl:SetColorTexture(1, 0.3, 0.3, 0.25)
+  ignoreBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(box.isIgnoredCard and L.UNIGNORE_TIP or L.IGNORE_TIP)
+    GameTooltip:Show()
+  end)
+  ignoreBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  ignoreBtn:SetScript("OnClick", function()
+    if box.isIgnoredCard and box.cardKey then
+      Flow:UnignoreCard(box.cardKey)
+    elseif box.cardDataRef then
+      Flow:IgnoreCard(box.cardDataRef)
+    end
+  end)
+  box.ignoreBtn = ignoreBtn
+
+  local charLabel = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  charLabel:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 10, 6)
+  charLabel:SetJustifyH("LEFT")
+  charLabel:Hide()
+  box.charLabel = charLabel
+
+  box:SetScript("OnMouseDown", function(selfBox, button)
+    if button == "RightButton" and selfBox.cardKey and not Flow.showingIgnoredView then
+      Flow:ToggleCardPassive(selfBox.cardKey)
+    end
+  end)
+
+  box.questButtons = {}
+  self.cardBoxes[cardIndex] = box
+  return box
+end
+
+function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
+  if box.questButtons[btnIndex] then
+    return box.questButtons[btnIndex]
+  end
+  local btn = CreateFrame("Button", nil, box)
+  btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+  btn.hl = btn:CreateTexture(nil, "HIGHLIGHT")
+  btn.hl:SetAllPoints()
+  btn.hl:SetColorTexture(1, 0.82, 0, 0.10)
+
+  btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  btn.text:SetPoint("TOPLEFT", 2, -2)
+  btn.text:SetJustifyH("LEFT")
+  btn.text:SetSpacing(3)
+
+  local fontPath, _, flags = GameFontHighlightSmall:GetFont()
+  btn.text:SetFont(fontPath, TheFlowDB.fontSize or 12, flags)
+
+  btn:SetScript("OnEnter", function(selfBtn)
+    local qData = selfBtn.questData
+    if qData then
+      Flow:HighlightQuestOnMap(qData, false)
+    end
+    GameTooltip:SetOwner(selfBtn, "ANCHOR_RIGHT")
+    if qData then
+      if qData.status == "Failed" then
+        GameTooltip:AddLine("|cffff3333" .. L_FAILED_LABEL .. "|r")
+      end
+
+      local isNotStarted = (qData.status == "Available" or qData.status == "ChainLocked")
+      if isNotStarted then
+        if qData.starterLabel and qData.starterLabel ~= "" then
+          GameTooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
+        end
+      else
+        if qData.finisherLabel and qData.finisherLabel ~= "" then
+          GameTooltip:AddLine(string.format("|cff34d399" .. L_TAKER_LABEL .. "|r", qData.finisherLabel))
+        end
+        if qData.starterLabel and qData.starterLabel ~= "" then
+          GameTooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
+        end
+      end
+
+      GameTooltip:AddLine(string.format(L.QUEST_ID_FMT, qData.questID))
+
+      local dropSources = (type(qData.dropSources) == "table") and qData.dropSources or {}
+      local matchedDropIdx = {}
+
+      local function GetTopThreeMobNames(ds)
+        local names = {}
+        if type(ds.sourceEntries) == "table" and #ds.sourceEntries > 0 then
+          for i = 1, math.min(#ds.sourceEntries, 3) do
+            local mName = ds.sourceEntries[i].name
+            if mName and mName ~= "" then
+              names[#names + 1] = mName
+            end
+          end
+        elseif ds.sources and ds.sources ~= "" then
+          for part in tostring(ds.sources):gmatch("[^,]+") do
+            local trimmed = part:match("^%s*(.-)%s*$")
+            if trimmed and trimmed ~= "" then
+              names[#names + 1] = trimmed
+              if #names >= 3 then break end
+            end
+          end
+        end
+        return names
+      end
+
+      local function AddDropMobLines(topThreeNames)
+        if not topThreeNames or #topThreeNames == 0 then return end
+        local prefix = "    |cffffd100" .. L.DROPS_FROM .. "|r "
+        local plainPrefix = "    " .. tostring(L.DROPS_FROM):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. " "
+        local indentSpaces = string.rep(" ", #plainPrefix)
+        GameTooltip:AddLine(prefix .. topThreeNames[1], 0.90, 0.90, 0.90)
+        for i = 2, #topThreeNames do
+          GameTooltip:AddLine(indentSpaces .. topThreeNames[i], 0.90, 0.90, 0.90)
+        end
+      end
+
+      local tipObjectives = qData.fullObjectives or qData.objectives or {}
+      if #tipObjectives > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L.OBJECTIVES_HDR)
+        for _, objEntry in ipairs(tipObjectives) do
+          local objText = (type(objEntry) == "table") and objEntry.text or tostring(objEntry)
+          local isDone = (type(objEntry) == "table") and objEntry.done
+          if isDone then
+            GameTooltip:AddLine(" - " .. objText, 0.50, 0.50, 0.50)
+          else
+            GameTooltip:AddLine(" - " .. objText, 0.90, 0.90, 0.90)
+          end
+          if #dropSources > 0 then
+            local objLower = string.lower(objText)
+            for dsIdx, ds in ipairs(dropSources) do
+              if ds.item and ds.item ~= "" and objLower:find(string.lower(ds.item), 1, true) then
+                matchedDropIdx[dsIdx] = true
+                if not isDone then
+                  AddDropMobLines(GetTopThreeMobNames(ds))
+                end
+                break
+              end
+            end
+          end
+        end
+      end
+
+      local sourceItems = {}
+      if #dropSources > 0 then
+        for dsIdx, ds in ipairs(dropSources) do
+          if ds.isSourceItem then
+            sourceItems[#sourceItems + 1] = ds
+          elseif not matchedDropIdx[dsIdx] then
+            local topThreeNames = GetTopThreeMobNames(ds)
+            if #topThreeNames > 0 then
+              if #dropSources > 1 or #tipObjectives == 0 then
+                GameTooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
+              end
+              AddDropMobLines(topThreeNames)
+            end
+          end
+        end
+      end
+
+      if #sourceItems > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L.COLLECT_HDR)
+        for _, ds in ipairs(sourceItems) do
+          GameTooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
+          local topThreeNames = GetTopThreeMobNames(ds)
+          if #topThreeNames > 0 then
+            AddDropMobLines(topThreeNames)
+          end
+        end
+      end
+
+      GameTooltip:AddLine(" ")
+    end
+    GameTooltip:AddLine(L_CLICK_MAP)
+    GameTooltip:AddLine(L_SHIFT_DB)
+    if not Flow.showingIgnoredView and not TheFlowDB.hideFutureSteps then
+      GameTooltip:AddLine(L_DRAG_CARD)
+    end
+    if not Flow.showingIgnoredView then
+      GameTooltip:AddLine(box.isUserPassive and L_RCLICK_ACT or L_RCLICK_INAC)
+    end
+    GameTooltip:Show()
+  end)
+  btn:SetScript("OnLeave", function()
+    Flow:ClearMapHighlight()
+    GameTooltip:Hide()
+  end)
+
+  box.questButtons[btnIndex] = btn
+  return btn
+end
+
+function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, contentLeft, contentWidth)
+  local btn = self:GetOrCreateBoxQuestButton(box, btnIndex)
+  btn.questData = q
+  btn:SetWidth(contentWidth)
+  btn.text:SetWidth(contentWidth - 4)
+
+  local lines = {}
+  local isNotTaken = (q.status == "Available" or q.status == "ChainLocked")
+  local titleColor = isNotTaken and "|cff7a828e" or GetBlizzardQuestColorHex(q.level, isPassiveCard)
+
+  local statusPrefix = ""
+  if isNotTaken then
+    if q.status == "ChainLocked" then
+      statusPrefix = string.format("|cff7a828e%s|r ", L_LOCKED_LABEL)
+    else
+      statusPrefix = string.format("|cffff3333%s|r ", L_TAKE_LABEL)
+    end
+  elseif q.status == "TurnIn" then
+    local completeColor = isPassiveCard and "|cff5c8a75" or "|cff34d399"
+    statusPrefix = string.format("%s%s|r ", completeColor, L_TURN_IN_LABEL)
+  elseif q.status == "Failed" then
+    local failColor = isPassiveCard and "|cff7f3f3f" or "|cffff3333"
+    statusPrefix = string.format("%s%s|r ", failColor, L_FAILED_LABEL)
+  end
+
+  local zoneBadge = ""
+  if q.isNearbyZone and q.zoneName and q.zoneName ~= "" then
+    local zBadgeColor = (isPassiveCard or isNotTaken) and "|cff5c8a75" or "|cff34d399"
+    zoneBadge = string.format(" %s[%s]|r", zBadgeColor, q.zoneName)
+  end
+
+  local chainSuffix = ""
+  local isPartOfChain = (q.chainStep and q.chainStep > 1)
+    or (q.questData and type(q.questData.nextQuestInChain) == "number" and q.questData.nextQuestInChain > 0)
+  if isPartOfChain then
+    chainSuffix = string.format(" (%d)", q.chainStep or 1)
+  end
+
+  lines[#lines + 1] = string.format("%s%s[%d] %s%s|r%s", statusPrefix, titleColor, q.level or 0, q.name or "", chainSuffix, zoneBadge)
+
+  if not isPassiveCard and not isNotTaken and q.status ~= "TurnIn" then
+    local objList = q.objectives or {}
+    for _, objEntry in ipairs(objList) do
+      local objText = (type(objEntry) == "table") and objEntry.text or tostring(objEntry)
+      local isDone = (type(objEntry) == "table") and objEntry.done
+      local objColor = isDone and "|cff808080" or "|cffe6e6e6"
+      lines[#lines + 1] = string.format("  %s- %s|r", objColor, objText)
+    end
+  end
+
+  btn.text:SetText(table.concat(lines, "\n"))
+  local h = math.max(20, btn.text:GetStringHeight() + 6)
+  btn:SetHeight(h)
+  btn:ClearAllPoints()
+  btn:SetPoint("TOPLEFT", contentLeft, -yOffset)
+
+  btn:SetScript("OnClick", function(_, mouseButton)
+    if mouseButton == "RightButton" and box.cardKey and not Flow.showingIgnoredView then
+      Flow:ToggleCardPassive(box.cardKey)
+      return
+    end
+    if IsShiftKeyDown() then
+      Flow:ShowQuestRecord(q.questID)
+    else
+      Flow:HighlightQuestOnMap(q, true)
+    end
+  end)
+  btn:Show()
+
+  return yOffset + h + 4
+end
+
+function Flow:AutoFitMainWindowHeight(contentHeight)
+  if TheFlowDB.collapsed then
+    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    self:SetHeight(38)
+    if self.scrollBar then self.scrollBar:Hide() end
+    self:CheckOverlapAndAutoCollapse()
+    return
+  end
+  local maxH = GetStandardChatClearanceHeight()
+  local targetH = math.min(maxH, math.max(100, math.ceil(contentHeight + 50)))
+  self:SetHeight(targetH)
+  self:UpdateScrollbarVisibility(contentHeight)
+  self:CheckOverlapAndAutoCollapse()
+end
+
+function Flow:RenderAllCards()
+  self:ClearMapHighlight()
+  HideDropIndicator()
+  for _, box in ipairs(self.cardBoxes) do
+    for _, b in ipairs(box.questButtons) do
+      b.questData = nil
+      b:Hide()
+    end
+    if box.charLabel then box.charLabel:Hide() end
+    if box.ignoreBtn then box.ignoreBtn:Hide() end
+    box.isIgnoredCard = false
+    box.cardDataRef = nil
+    box:Hide()
+  end
+  for _, hdr in ipairs(self.sectionHeaders) do
+    hdr:Hide()
+  end
+
+  if TheFlowDB.collapsed then
+    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    self:SetHeight(38)
+    if self.scrollBar then self.scrollBar:Hide() end
+    return
+  end
+
+  if self.showingIgnoredView then
+    local contentLeft = CARD_CONTENT_LEFT_NO_DRAG
+    local contentWidth = CARD_WIDTH - contentLeft - IGNORE_BTN_WIDTH - 10
+    local list = {}
+    if type(TheFlowDB.ignoredCards) == "table" then
+      for _, rec in pairs(TheFlowDB.ignoredCards) do
+        list[#list + 1] = rec
+      end
+    end
+    table.sort(list, function(a, b) return (a.timestamp or 0) > (b.timestamp or 0) end)
+
+    local hdr = self:GetOrCreateSectionHeader(1)
+    hdr.label:SetText("|cffffd100" .. L.IGNORED_PART .. " (" .. #list .. ")|r")
+    hdr:ClearAllPoints()
+    hdr:SetPoint("TOPLEFT", 0, 0)
+    hdr:Show()
+
+    local totalY = 18
+    if #list == 0 then
+      local emptyBox = self:GetOrCreateCardBox(1)
+      emptyBox.cardIndex = 1
+      emptyBox.cardKey = nil
+      emptyBox.isPassive = false
+      emptyBox.isUserPassive = false
+      ApplyCardVisualStyle(emptyBox, false, false)
+      local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
+      emptyBtn:SetWidth(CARD_WIDTH - 16)
+      emptyBtn.text:SetWidth(CARD_WIDTH - 20)
+      emptyBtn.text:SetText(L.NO_IGNORED)
+      local eh = math.max(30, emptyBtn.text:GetStringHeight() + 8)
+      emptyBtn:SetHeight(eh)
+      emptyBtn:ClearAllPoints()
+      emptyBtn:SetPoint("TOPLEFT", 8, -10)
+      emptyBtn:SetScript("OnClick", nil)
+      emptyBtn:Show()
+      emptyBox:SetHeight(eh + 20)
+      emptyBox:ClearAllPoints()
+      emptyBox:SetPoint("TOPLEFT", 0, -totalY)
+      emptyBox:Show()
+      totalY = totalY + eh + 24
+    else
+      for idx, rec in ipairs(list) do
+        local box = self:GetOrCreateCardBox(idx)
+        box.cardIndex = idx
+        box.cardKey = rec.cardKey
+        box.isPassive = false
+        box.isUserPassive = false
+        box.isIgnoredCard = true
+        box.cardDataRef = rec
+        ApplyCardVisualStyle(box, true, false)
+
+        local innerY = 10
+        local btnIndex = 0
+        for _, q in ipairs(rec.orderedQuests or {}) do
+          btnIndex = btnIndex + 1
+          innerY = self:RenderQuestEntryInBox(box, btnIndex, q, innerY, false, contentLeft, contentWidth)
+        end
+
+        if box.ignoreBtn then
+          box.ignoreBtn.icon:SetTexture("Interface\\Buttons\\UI-RefreshButton")
+          box.ignoreBtn:Show()
+        end
+        if box.charLabel then
+          box.charLabel:SetText(string.format(L.IGNORED_BY_FMT, rec.character or "?"))
+          box.charLabel:Show()
+        end
+
+        local boxHeight = math.max(38, innerY + 22)
+        box:SetHeight(boxHeight)
+        box._baseTopOffset = totalY
+        box:ClearAllPoints()
+        box:SetPoint("TOPLEFT", 0, -totalY)
+        box:Show()
+        totalY = totalY + boxHeight + 8
+      end
+    end
+
+    local finalHeight = math.max(20, totalY)
+    self.contentFrame:SetHeight(finalHeight)
+    self:AutoFitMainWindowHeight(finalHeight)
+    return
+  end
+
+  local hidePassiveSteps = (TheFlowDB.hideFutureSteps == true)
+  local showDragBar = not hidePassiveSteps
+  local contentLeft = showDragBar and CARD_CONTENT_LEFT_WITH_DRAG or CARD_CONTENT_LEFT_NO_DRAG
+  local contentWidth = CARD_WIDTH - contentLeft - IGNORE_BTN_WIDTH - 10
+
+  local total = #self.currentCards
+  if total == 0 then
+    local emptyBox = self:GetOrCreateCardBox(1)
+    emptyBox.cardIndex = 1
+    emptyBox.cardKey = nil
+    emptyBox.isPassive = false
+    emptyBox.isUserPassive = false
+    ApplyCardVisualStyle(emptyBox, true, showDragBar)
+
+    local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
+    emptyBtn:SetWidth(contentWidth)
+    emptyBtn.text:SetWidth(contentWidth - 4)
+    emptyBtn.text:SetText(string.format(L.NO_QUESTS, self.lastCandCount or 0, self.lastDbCount or 0))
+    local eh = math.max(36, emptyBtn.text:GetStringHeight() + 8)
+    emptyBtn:SetHeight(eh)
+    emptyBtn:ClearAllPoints()
+    emptyBtn:SetPoint("TOPLEFT", contentLeft, -10)
+    emptyBtn:SetScript("OnClick", nil)
+    emptyBtn:Show()
+
+    emptyBox:SetHeight(eh + 20)
+    emptyBox._baseTopOffset = 0
+    emptyBox:ClearAllPoints()
+    emptyBox:SetPoint("TOPLEFT", 0, 0)
+    emptyBox:Show()
+    self.contentFrame:SetHeight(eh + 24)
+    self:AutoFitMainWindowHeight(eh + 24)
+    return
+  end
+
+  local totalY = 0
+  local headerIdx = 0
+  local placedActiveHeader = false
+  local placedPassiveHeader = false
+
+  for cardIdx, cardData in ipairs(self.currentCards) do
+    local isPassiveCard = cardData.isPassive and true or false
+    if not (hidePassiveSteps and isPassiveCard) then
+
+    if not isPassiveCard and not placedActiveHeader then
+      placedActiveHeader = true
+      headerIdx = headerIdx + 1
+      local hdr = self:GetOrCreateSectionHeader(headerIdx)
+      hdr.label:SetText("|cff34d399" .. L.ACTIVE_PART .. "|r")
+      hdr:ClearAllPoints()
+      hdr:SetPoint("TOPLEFT", 0, -totalY)
+      hdr:Show()
+      totalY = totalY + 18
+    elseif isPassiveCard and not placedPassiveHeader then
+      placedPassiveHeader = true
+      headerIdx = headerIdx + 1
+      local hdr = self:GetOrCreateSectionHeader(headerIdx)
+      hdr.label:SetText("|cff9ca3af" .. L.PASSIVE_PART .. "|r")
+      hdr:ClearAllPoints()
+      hdr:SetPoint("TOPLEFT", 0, -totalY)
+      hdr:Show()
+      totalY = totalY + 18
+    end
+
+    local box = self:GetOrCreateCardBox(cardIdx)
+    box.cardIndex = cardIdx
+    box.cardKey = cardData.cardKey
+    box.isPassive = isPassiveCard
+    box.isUserPassive = cardData.isUserPassive and true or false
+    box.isIgnoredCard = false
+    box.cardDataRef = cardData
+
+    ApplyCardVisualStyle(box, not isPassiveCard, showDragBar)
+
+    if box.ignoreBtn then
+      box.ignoreBtn.icon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+      box.ignoreBtn:Show()
+    end
+
+    local innerY = 10
+    local btnIndex = 0
+    local hideChainNext = (TheFlowDB.hideChainNext == true)
+    for _, q in ipairs(cardData.orderedQuests or {}) do
+      if not (hideChainNext and q.status == "ChainLocked") then
+        btnIndex = btnIndex + 1
+        innerY = self:RenderQuestEntryInBox(box, btnIndex, q, innerY, isPassiveCard, contentLeft, contentWidth)
+      end
+    end
+
+    local boxHeight = math.max(28, innerY + 6)
+    box:SetHeight(boxHeight)
+    box._baseTopOffset = totalY
+    box:ClearAllPoints()
+    box:SetPoint("TOPLEFT", 0, -totalY)
+    box:Show()
+
+    totalY = totalY + boxHeight + 8
+    end
+  end
+
+  local finalHeight = math.max(20, totalY)
+  self.contentFrame:SetHeight(finalHeight)
+  self:AutoFitMainWindowHeight(finalHeight)
+end
+
+function Flow:Refresh(resetIndex, keepSpinnerMode)
+  self:CreateUI()
+  EnsureMapHooks()
+  EnsureOverlapHooks()
+
+  local ok, cards, zoneName, dbCount, candCount, isNearbyFallback = pcall(function() return self:BuildQuestCards() end)
+  if not ok then
+    self.title:SetText("|cffff4444Error:|r " .. tostring(cards))
+    return
+  end
+
+  self.currentCards = cards
+  self.lastDbCount = dbCount
+  self.lastCandCount = candCount
+
+  if isNearbyFallback then
+    self.title:SetText(string.format(L_NEARBY_FMT, zoneName))
+  else
+    self.title:SetText(string.format(L_ZONE_FMT, zoneName))
+  end
+  self:ApplyCollapsedState()
+  self:ApplyBlizzardTrackerVisibility()
+  self:ApplyBlizzardAreaHighlightSetting()
+  self:CheckOverlapAndAutoCollapse()
+
+  if not keepSpinnerMode then
+    self:SetSpinnerMode("COUNTDOWN", 4.0)
+  end
+end
+
+function Flow:ShowQuestRecord(questID)
+  local q = DB:GetQuest(questID)
+  if not q then
+    print(string.format(L.DB_NOT_FOUND, questID))
+    return
+  end
+
+  local out = {}
+  out[#out + 1] = string.format("QuestID: %d | Name: %s", q.id, tostring(q.name))
+  out[#out + 1] = string.format("questLevel: %s | requiredLevel: %s | zoneOrSort: %s",
+    tostring(q.level), tostring(q.reqLevel), tostring(q.zoneOrSort))
+  out[#out + 1] = string.format("requiredRaces: %s | requiredClasses: %s | specialFlags: %s | questFlags: %s | type: %s",
+    tostring(q.requiredRaces), tostring(q.requiredClasses), tostring(q.specialFlags), tostring(q.questFlags), tostring(q.questType))
+
+  if type(q.preQuestSingle) == "table" and #q.preQuestSingle > 0 then
+    out[#out + 1] = "preQuestSingle: " .. table.concat(q.preQuestSingle, ", ")
+  end
+  if type(q.preQuestGroup) == "table" and #q.preQuestGroup > 0 then
+    out[#out + 1] = "preQuestGroup: " .. table.concat(q.preQuestGroup, ", ")
+  end
+
+  if type(q.startedBy) == "table" then
+    if type(q.startedBy[1]) == "table" then
+      for _, npcID in ipairs(q.startedBy[1]) do
+        local spawns = DB:GetNpcSpawns(npcID)
+        local zoneKeys = {}
+        if type(spawns) == "table" then
+          for zID in pairs(spawns) do zoneKeys[#zoneKeys + 1] = tostring(zID) end
+        end
+        out[#out + 1] = string.format("startedBy NPC: %d (%s) | friendlyToFaction: %s | spawnZones: [%s]",
+          npcID, DB:GetNpcName(npcID), tostring(DB:GetNpcFaction(npcID)), table.concat(zoneKeys, ", "))
+      end
+    end
+    if type(q.startedBy[3]) == "table" then
+      for _, itemID in ipairs(q.startedBy[3]) do
+        local drops = DB:GetItemDropNpcs(itemID)
+        local dStr = (type(drops) == "table") and table.concat(drops, ", ") or "none"
+        out[#out + 1] = string.format("startedBy Item: %d (%s) | npcDrops: [%s]", itemID, DB:GetItemName(itemID), dStr)
+      end
+    end
+  end
+
+  if type(q.finishedBy) == "table" and type(q.finishedBy[1]) == "table" then
+    for _, npcID in ipairs(q.finishedBy[1]) do
+      local spawns = DB:GetNpcSpawns(npcID)
+      local zoneKeys = {}
+      if type(spawns) == "table" then
+        for zID in pairs(spawns) do zoneKeys[#zoneKeys + 1] = tostring(zID) end
+      end
+      out[#out + 1] = string.format("finishedBy NPC: %d (%s) | spawnZones: [%s]",
+        npcID, DB:GetNpcName(npcID), table.concat(zoneKeys, ", "))
+    end
+  end
+
+  if type(q.objectives) == "table" then
+    if type(q.objectives[1]) == "table" then
+      for _, c in ipairs(q.objectives[1]) do
+        if type(c) == "table" and c[1] then
+          out[#out + 1] = string.format("obj[1] Kill NPC: %d (%s)", c[1], DB:GetNpcName(c[1]))
+        end
+      end
+    end
+    if type(q.objectives[2]) == "table" then
+      for _, o in ipairs(q.objectives[2]) do
+        if type(o) == "table" and o[1] then
+          out[#out + 1] = string.format("obj[2] Object: %d (%s)", o[1], DB:GetObjectName(o[1]))
+        end
+      end
+    end
+    if type(q.objectives[3]) == "table" then
+      for _, it in ipairs(q.objectives[3]) do
+        if type(it) == "table" and it[1] then
+          local drops = DB:GetItemDropNpcs(it[1])
+          local dStr = (type(drops) == "table") and table.concat(drops, ", ") or "none"
+          out[#out + 1] = string.format("obj[3] Item: %d (%s) | npcDrops: [%s]", it[1], DB:GetItemName(it[1]), dStr)
+        end
+      end
+    end
+  end
+
+  local dumpText = table.concat(out, "\n")
+  print(L.DB_RECORD_CHAT .. dumpText)
+
+  if not self.inspectFrame then
+    local inf = CreateFrame("Frame", "TheFlowInspectFrame", UIParent, "BackdropTemplate")
+    inf:SetSize(410, 230)
+    inf:SetPoint("CENTER", UIParent, "CENTER", 0, -40)
+    inf:SetFrameStrata("FULLSCREEN_DIALOG")
+    inf:SetClampedToScreen(true)
+    inf:SetMovable(true)
+    inf:EnableMouse(true)
+    inf:RegisterForDrag("LeftButton")
+    inf:SetScript("OnDragStart", inf.StartMoving)
+    inf:SetScript("OnDragStop", inf.StopMovingOrSizing)
+    if inf.SetBackdrop then
+      inf:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+      })
+      inf:SetBackdropColor(0.05, 0.06, 0.08, 0.97)
+      inf:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    end
+    local hdr = inf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hdr:SetPoint("TOPLEFT", 12, -10)
+    hdr:SetText(L.DB_RECORD_HDR)
+
+    local cls = CreateFrame("Button", nil, inf, "UIPanelCloseButton")
+    cls:SetPoint("TOPRIGHT", -3, -3)
+
+    local eb = CreateFrame("EditBox", "TheFlowInspectEditBox", inf)
+    eb:SetMultiLine(true)
+    eb:SetFontObject("GameFontHighlightSmall")
+    eb:SetPoint("TOPLEFT", 12, -32)
+    eb:SetPoint("BOTTOMRIGHT", -12, 12)
+    eb:SetAutoFocus(false)
+    eb:SetScript("OnEscapePressed", function() inf:Hide() end)
+    inf.editBox = eb
+    self.inspectFrame = inf
+  end
+
+  self.inspectFrame.editBox:SetText(dumpText)
+  self.inspectFrame:Show()
+end
+
+-- ============================================================================
+-- Settings, Minimap & Events
+-- ============================================================================
+
+local function InitSettings()
+  if Flow.settingsInitialized then return end
+  Flow.settingsInitialized = true
+
+  local opts = CreateFrame("Frame", "TheFlowSettingsFrame", UIParent, "BackdropTemplate")
+  opts:SetSize(270, 540)
+  opts:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
+  opts:SetFrameStrata("FULLSCREEN_DIALOG")
+  opts:SetClampedToScreen(true)
+  opts:SetMovable(true)
+  opts:EnableMouse(true)
+  opts:RegisterForDrag("LeftButton")
+  opts:SetScript("OnDragStart", opts.StartMoving)
+  opts:SetScript("OnDragStop", opts.StopMovingOrSizing)
+
+  if opts.SetBackdrop then
+    opts:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    opts:SetBackdropColor(0.06, 0.07, 0.09, 0.96)
+    opts:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+  end
+  opts:Hide()
+  Flow.settingsFrame = opts
+
+  local title = opts:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetText(string.format(L.SETTINGS_TITLE, SETTINGS or "Settings"))
+
+  local close = CreateFrame("Button", nil, opts, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -3, -3)
+
+  local function MakeCheck(parent, label, key, xPos, yPos, onToggle)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", xPos, yPos)
+    cb:SetChecked(TheFlowDB[key] ~= false)
+    local txt = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    txt:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    txt:SetText(label)
+    cb:SetScript("OnClick", function(self)
+      TheFlowDB[key] = self:GetChecked() and true or false
+      if onToggle then
+        onToggle(TheFlowDB[key])
+      else
+        Flow:Refresh(true)
+      end
+    end)
+    return cb
+  end
+
+  local questTypesBox = CreateFrame("Frame", nil, opts, "BackdropTemplate")
+  questTypesBox:SetSize(246, 312)
+  questTypesBox:SetPoint("TOPLEFT", 12, -38)
+  if questTypesBox.SetBackdrop then
+    questTypesBox:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 12, edgeSize = 10,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    questTypesBox:SetBackdropColor(0.09, 0.11, 0.14, 0.85)
+    questTypesBox:SetBackdropBorderColor(0.45, 0.50, 0.58, 0.85)
+  end
+  local qtHeader = questTypesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  qtHeader:SetPoint("TOPLEFT", 10, -8)
+  qtHeader:SetText("|cffffd100" .. L.OPT_GROUP_QUEST_TYPES .. "|r")
+
+  MakeCheck(questTypesBox, L.OPT_GREY, "showGreyQuests", 6, -24)
+  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 6, -50)
+  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 6, -76)
+  MakeCheck(questTypesBox, L.OPT_REGULAR, "showRegularQuests", 6, -102)
+  MakeCheck(questTypesBox, L.OPT_EVENT, "showEventQuests", 6, -128)
+  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 6, -154)
+  MakeCheck(questTypesBox, L.OPT_REPEATABLE, "showRepeatableQuests", 6, -180)
+  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -206)
+  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -232)
+  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -258)
+  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -284)
+
+  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -358, function()
+    Flow:ApplyBlizzardTrackerVisibility()
+  end)
+  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -384, function()
+    Flow:ApplyBlizzardAreaHighlightSetting()
+  end)
+  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -410, function() end)
+
+  local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
+  refreshBtn:SetSize(220, 22)
+  refreshBtn:SetPoint("TOPLEFT", 24, -444)
+  refreshBtn:SetText(L.REFRESH_TIP)
+  refreshBtn:SetScript("OnClick", function()
+    TheFlowDB.customCardOrder = {}
+    TheFlowDB.inactiveCards = {}
+    Flow:ClearZoneCache()
+    Flow:StartInitialLoadSpin()
+  end)
+  Flow.refreshBtn = refreshBtn
+
+  local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  note:SetPoint("TOPLEFT", 14, -480)
+  note:SetWidth(240)
+  note:SetJustifyH("LEFT")
+  note:SetText(L.OPT_NOTE)
+end
+
+function Flow:ToggleSettings()
+  InitSettings()
+  if self.settingsFrame:IsShown() then
+    self.settingsFrame:Hide()
+  else
+    self.settingsFrame:Show()
+  end
+end
+
+local minimapBtn = CreateFrame("Button", "TheFlowMinimapButton", Minimap)
+minimapBtn:SetSize(31, 31)
+minimapBtn:SetFrameStrata("MEDIUM")
+minimapBtn:SetFrameLevel(8)
+minimapBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+minimapBtn:RegisterForDrag("LeftButton")
+
+local overlay = minimapBtn:CreateTexture(nil, "OVERLAY")
+overlay:SetSize(53, 53)
+overlay:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+overlay:SetPoint("TOPLEFT")
+
+local icon = minimapBtn:CreateTexture(nil, "BACKGROUND")
+icon:SetSize(20, 20)
+icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+icon:SetPoint("CENTER", 0, 1)
+
+local hl = minimapBtn:CreateTexture(nil, "HIGHLIGHT")
+hl:SetTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+hl:SetBlendMode("ADD")
+hl:SetAllPoints()
+
+local function UpdateMinimapPosition()
+  local angle = math.rad(TheFlowDB.minimapAngle or 220)
+  local mmWidth = (Minimap and Minimap:GetWidth()) or 140
+  local mmHeight = (Minimap and Minimap:GetHeight()) or 140
+  local radius = (math.max(mmWidth, mmHeight) * 0.5) + 10
+  minimapBtn:ClearAllPoints()
+  minimapBtn:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+minimapBtn:SetScript("OnDragStart", function(self)
+  self:SetScript("OnUpdate", function()
+    local mx, my = Minimap:GetCenter()
+    local cx, cy = GetCursorPosition()
+    local scale = Minimap:GetEffectiveScale()
+    TheFlowDB.minimapAngle = math.deg(math.atan2((cy / scale) - my, (cx / scale) - mx))
+    UpdateMinimapPosition()
+  end)
+end)
+minimapBtn:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+minimapBtn:SetScript("OnClick", function(_, btn)
+  if btn == "RightButton" then
+    if TheFlowDB.shown then
+      Flow:ClearMapHighlight()
+      Flow:Hide()
+      TheFlowDB.shown = false
+    else
+      TheFlowDB.shown = true
+      Flow:Show()
+      Flow:Refresh(false)
+    end
+  else
+    Flow:ToggleSettings()
+  end
+end)
+minimapBtn:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+  GameTooltip:AddLine("|cffffd100The Flow|r")
+  GameTooltip:AddLine(L.MINIMAP_LCLICK, 1, 1, 1)
+  GameTooltip:AddLine(L.MINIMAP_RCLICK, 1, 1, 1)
+  GameTooltip:Show()
+end)
+minimapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+SLASH_THEFLOW1 = "/flow"
+SlashCmdList["THEFLOW"] = function()
+  if TheFlowDB.shown then
+    Flow:ClearMapHighlight()
+    Flow:Hide()
+    TheFlowDB.shown = false
+  else
+    TheFlowDB.shown = true
+    Flow:Show()
+    Flow:Refresh(false)
+  end
+end
+
+local RECALC_INTERVAL = 4.0
+local INITIAL_SPIN_DURATION = 1.5
+local initLoadTimer = 0
+local recalcTimer = 0
+local overlapCheckTimer = 0
+local initialLoadDone = false
+local pendingEventRefresh = false
+local eventThrottleTimer = 0
+
+function Flow:StartInitialLoadSpin()
+  self:CreateUI()
+  initialLoadDone = false
+  initLoadTimer = 0
+  recalcTimer = 0
+  self:SetSpinnerMode("FAST", INITIAL_SPIN_DURATION)
+  self:Refresh(true, true)
+end
+
+Flow:SetScript("OnUpdate", function(self, elapsed)
+  overlapCheckTimer = overlapCheckTimer + elapsed
+  if overlapCheckTimer >= 0.20 then
+    overlapCheckTimer = 0
+    EnsureOverlapHooks()
+    if TheFlowDB and TheFlowDB.shown then
+      self:CheckOverlapAndAutoCollapse()
+    end
+  end
+
+  if self.spinnerMode == "FAST" then
+    self:UpdateSpinnerVisual(elapsed)
+  end
+
+  if pendingEventRefresh then
+    eventThrottleTimer = eventThrottleTimer + elapsed
+    if eventThrottleTimer >= 0.25 then
+      pendingEventRefresh = false
+      eventThrottleTimer = 0
+      if self:IsShown() then
+        self:Refresh(false, initialLoadDone == false)
+      end
+    end
+  end
+
+  if not initialLoadDone then
+    initLoadTimer = initLoadTimer + elapsed
+    if initLoadTimer >= INITIAL_SPIN_DURATION then
+      initialLoadDone = true
+      recalcTimer = 0
+      self:Refresh(true, false)
+    end
+  else
+    recalcTimer = recalcTimer + elapsed
+    if recalcTimer >= RECALC_INTERVAL then
+      recalcTimer = 0
+      self:Refresh(false, false)
+    end
+  end
+end)
+
+Flow:RegisterEvent("PLAYER_ENTERING_WORLD")
+Flow:RegisterEvent("QUEST_LOG_UPDATE")
+Flow:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+Flow:RegisterEvent("ZONE_CHANGED")
+local function SellAllJunkItems()
+  if not TheFlowDB or TheFlowDB.autoSellJunk == false then return end
+  local soldCount = 0
+  local totalCopper = 0
+  local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  local getItemInfo = (C_Container and C_Container.GetContainerItemInfo) or nil
+  local useContainerItem = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+  local getGlobalItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not getNumSlots or not useContainerItem or not getGlobalItemInfo then return end
+
+  for bag = 0, 4 do
+    local numSlots = getNumSlots(bag) or 0
+    for slot = 1, numSlots do
+      local itemLink, quality, stackCount
+      if getItemInfo then
+        local info = getItemInfo(bag, slot)
+        if info and not info.hasNoValue then
+          itemLink = info.hyperlink
+          quality = info.quality
+          stackCount = info.stackCount or 1
+        end
+      elseif GetContainerItemInfo then
+        local _, count, _, q, _, _, link, _, noValue = GetContainerItemInfo(bag, slot)
+        if not noValue then
+          itemLink = link
+          quality = q
+          stackCount = count or 1
+        end
+      end
+      if itemLink and quality == 0 then
+        local _, _, _, _, _, _, _, _, _, _, sellPrice = getGlobalItemInfo(itemLink)
+        if sellPrice and sellPrice > 0 then
+          totalCopper = totalCopper + (sellPrice * (stackCount or 1))
+          soldCount = soldCount + (stackCount or 1)
+          useContainerItem(bag, slot)
+        end
+      end
+    end
+  end
+
+  if soldCount > 0 then
+    local getCoinTextureString = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+    local priceStr = (getCoinTextureString and getCoinTextureString(totalCopper)) or string.format("%dg %ds %dc", math.floor(totalCopper / 10000), math.floor((totalCopper % 10000) / 100), totalCopper % 100)
+    print(string.format(L.AUTO_SELL_MSG, soldCount, priceStr))
+  end
+end
+
+Flow:RegisterEvent("ZONE_CHANGED_INDOORS")
+Flow:RegisterEvent("MERCHANT_SHOW")
+Flow:SetScript("OnEvent", function(self, event)
+  if event == "PLAYER_ENTERING_WORLD" then
+    self:InitDB()
+    self:CreateUI()
+    UpdateMinimapPosition()
+    if TheFlowDB.shown then
+      self:Show()
+    else
+      self:Hide()
+    end
+    self:ApplyBlizzardTrackerVisibility()
+    self:ApplyBlizzardAreaHighlightSetting()
+    self:StartInitialLoadSpin()
+  elseif event == "MERCHANT_SHOW" then
+    SellAllJunkItems()
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
+    if self:IsShown() then
+      pendingEventRefresh = true
+    end
+  else
+    if self:IsShown() and initialLoadDone then
+      pendingEventRefresh = true
+    end
+  end
+end)
