@@ -21,7 +21,7 @@ local DEFAULTS = {
   fontSize = 12,
   showRegularQuests = true,
   showEventQuests = true,
-  showSeasonalQuests = true,
+  selectedZoneAreaID = 0,
   hideChainNext = false,
   showRepeatableQuests = true,
   showGreyQuests = true,
@@ -109,7 +109,7 @@ local LOCALE_STRINGS = {
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     OPT_REGULAR = "Show Regular Quests",
     OPT_EVENT = "Show Event Quests",
-    OPT_SEASONAL = "Show Seasonal / Events",
+    CURRENT_ZONE = "Current Zone",
     CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests (Далее:)",
     OPT_REPEATABLE = "Show Repeatable Quests",
     OPT_GREY = "Show Grey Quests",
@@ -173,7 +173,7 @@ local LOCALE_STRINGS = {
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     OPT_REGULAR = "Обычные задания",
     OPT_EVENT = "Событийные задания",
-    OPT_SEASONAL = "Сезонные / События",
+    CURRENT_ZONE = "Текущая зона",
     CHAIN_NEXT_TIP = "Показать / Скрыть задания далее по цепочке (Далее:)",
     OPT_REPEATABLE = "Повторяемые задания",
     OPT_GREY = "Серые задания",
@@ -703,6 +703,49 @@ function DB:GetZoneDisplayName(areaID, uiMapID)
   return "Zone #" .. tostring(areaID or mID or 0)
 end
 
+function DB:GetAvailableZones()
+  local zonesByAreaID = {}
+  local z = self.zdb or self.ZoneDB or _G.ZoneDB
+  local function addZone(areaID, uiMapID, name)
+    areaID = tonumber(areaID)
+    uiMapID = tonumber(uiMapID)
+    if not areaID or areaID <= 0 then return end
+    name = (type(name) == "string" and name ~= "") and name or self:GetZoneDisplayName(areaID, uiMapID)
+    if not name or name == "" or name:match("^Zone #") then return end
+    local zone = zonesByAreaID[areaID] or { areaID = areaID }
+    zone.uiMapID = zone.uiMapID or uiMapID or self:GetUiMapID(areaID)
+    zone.name = name
+    zonesByAreaID[areaID] = zone
+  end
+
+  if type(z) == "table" then
+    for areaID, name in pairs(z.areaIdToName or {}) do
+      addZone(areaID, (z.areaIdToUiMapId or {})[areaID], name)
+    end
+    for areaID, uiMapID in pairs(z.areaIdToUiMapId or {}) do
+      addZone(areaID, uiMapID, (z.areaIdToName or {})[areaID])
+    end
+    for uiMapID, areaID in pairs(z.uiMapIdToAreaId or {}) do
+      addZone(areaID, uiMapID)
+    end
+  end
+
+  for areaID, uiMapID in pairs(AREA_TO_UIMAP_FALLBACK) do
+    addZone(areaID, uiMapID)
+  end
+
+  local zones = {}
+  for _, zone in pairs(zonesByAreaID) do
+    zones[#zones + 1] = zone
+  end
+  table.sort(zones, function(a, b)
+    local aName, bName = string.lower(a.name), string.lower(b.name)
+    if aName == bName then return a.areaID < b.areaID end
+    return aName < bName
+  end)
+  return zones
+end
+
 function DB:GetNearestZoneHops(startAreaID, maxHops)
   local ordered = {}
   if not startAreaID or startAreaID <= 0 then
@@ -794,11 +837,12 @@ end
 
 function DB:IsQuestFlaggedUnavailableOrSeasonal(questID, q)
   local isSeasonalFlag = (type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0)
-  if isSeasonalFlag and TheFlowDB and TheFlowDB.showSeasonalQuests == false then
-    return true
-  end
+  local zoneOrSort = q.zoneOrSort
+  local isEventSort = type(zoneOrSort) == "number"
+    and (EVENT_AND_SEASONAL_SORT_IDS[zoneOrSort] or zoneOrSort <= -364)
+    and not PROFESSION_QUEST_SORT_IDS[zoneOrSort]
   if type(self.qdb) == "table" and type(self.qdb.autoBlacklist) == "table" and self.qdb.autoBlacklist[questID] then
-    if not isSeasonalFlag or (TheFlowDB and TheFlowDB.showSeasonalQuests == false) then
+    if not isSeasonalFlag and not isEventSort then
       return true
     end
   end
@@ -1368,7 +1412,6 @@ local function MatchesQuestTypeSettings(q)
     and (not isElite) and (not isGrey) and (not isOrange) and (not isRed) and (not isClass) and (not isProfession)
 
   if isEvent and TheFlowDB.showEventQuests == false then return false end
-  if isSeasonal and TheFlowDB.showSeasonalQuests == false then return false end
   if isPvp and TheFlowDB.showPvpQuests == false then return false end
   if isRepeatable and TheFlowDB.showRepeatableQuests == false then return false end
   if isElite and TheFlowDB.showEliteQuests == false then return false end
@@ -3024,8 +3067,29 @@ function Flow:BuildQuestCards()
 
   local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
+  local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
+  local selectedZone = selectedAreaID and selectedAreaID > 0
+  if selectedZone then
+    local selectedUiMapID = DB:GetUiMapID(selectedAreaID)
+    local currentAreaID = zHierarchy.primaryAreaID
+    if zHierarchy.parentAreaID and zHierarchy.parentAreaID == selectedAreaID then
+      currentAreaID = zHierarchy.parentAreaID
+      selectedUiMapID = zHierarchy.parentUiMapID or selectedUiMapID
+    end
+    zHierarchy = {
+      primaryAreaID = selectedAreaID,
+      primaryUiMapID = selectedUiMapID,
+      primaryZoneName = DB:GetZoneDisplayName(selectedAreaID, selectedUiMapID),
+      displayZoneName = DB:GetZoneDisplayName(selectedAreaID, selectedUiMapID),
+      isSubzoneOrCapital = false,
+    }
+    if currentAreaID ~= selectedAreaID then
+      rawUiMapID = nil
+    end
+  end
 
-  local pos = (zHierarchy.primaryUiMapID and C_Map.GetPlayerMapPosition) and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
+  local pos = (rawUiMapID and zHierarchy.primaryUiMapID and C_Map.GetPlayerMapPosition)
+    and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
   local px = pos and (pos.x * 100)
   local py = pos and (pos.y * 100)
 
@@ -3088,7 +3152,7 @@ function Flow:BuildQuestCards()
   local headerZoneLabel = zHierarchy.displayZoneName
   local fallbackRootAreaID = zHierarchy.parentAreaID or zHierarchy.primaryAreaID
 
-  if #cards == 0 and fallbackRootAreaID and fallbackRootAreaID > 0 then
+  if not selectedZone and #cards == 0 and fallbackRootAreaID and fallbackRootAreaID > 0 then
     local nearestZones = DB:GetNearestZoneHops(fallbackRootAreaID, 3)
     local nearbyCollected = {}
     local bestHop = nil
@@ -3214,7 +3278,7 @@ Flow.autoCollapsedByOverlap = false
 
 local MIN_FONT_SIZE = 8
 local MAX_FONT_SIZE = 20
-local HEADER_BTN_SIZE = 24
+local HEADER_BTN_SIZE = 28
 local DRAG_HANDLE_WIDTH = 28
 local IGNORE_BTN_WIDTH = 24
 local CARD_WIDTH = 442
@@ -3782,7 +3846,7 @@ function Flow:UpdateSpinnerVisual(elapsed)
   self.spinnerTex:SetRotation(math.rad(self.spinnerAngle))
 end
 
-local function CreateHeaderIconButton(parent, size, iconTexture)
+local function CreateHeaderNumberButton(parent, size, number)
   local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
   btn:SetSize(size, size)
   if btn.SetBackdrop then
@@ -3795,20 +3859,12 @@ local function CreateHeaderIconButton(parent, size, iconTexture)
     btn:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
     btn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
   end
-  local icon = btn:CreateTexture(nil, "ARTWORK")
-  icon:SetPoint("TOPLEFT", 3, -3)
-  icon:SetPoint("BOTTOMRIGHT", -3, 3)
-  icon:SetTexture(iconTexture)
-  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-  btn.icon = icon
-
-  -- Checkmark badge (used by the quest-chain toggle button)
-  local check = btn:CreateTexture(nil, "OVERLAY")
-  check:SetSize(12, 12)
-  check:SetPoint("BOTTOMRIGHT", 2, -2)
-  check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
-  check:Hide()
-  btn.check = check
+  local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  label:SetPoint("CENTER", 0, 0)
+  local fontPath, _, flags = label:GetFont()
+  label:SetFont(fontPath, 19, flags)
+  label:SetText(tostring(number))
+  btn.label = label
 
   local hl = btn:CreateTexture(nil, "HIGHLIGHT")
   hl:SetAllPoints()
@@ -3819,25 +3875,18 @@ end
 function Flow:UpdateHeaderToggleButtons()
   if self.futureStepsToggleBtn then
     local hideFuture = TheFlowDB.hideFutureSteps and true or false
-    if self.futureStepsToggleBtn.icon then
-      self.futureStepsToggleBtn.icon:SetVertexColor(hideFuture and 0.45 or 1.0, hideFuture and 0.45 or 1.0, hideFuture and 0.45 or 1.0, 1.0)
+    if self.futureStepsToggleBtn.label then
+      self.futureStepsToggleBtn.label:SetTextColor(hideFuture and 0.50 or 1.0, hideFuture and 0.50 or 0.82, hideFuture and 0.50 or 0.15)
     end
   end
   if self.chainNextToggleBtn then
     local hideChain = TheFlowDB.hideChainNext and true or false
-    if self.chainNextToggleBtn.icon then
-      self.chainNextToggleBtn.icon:SetVertexColor(hideChain and 0.45 or 1.0, hideChain and 0.45 or 1.0, hideChain and 0.45 or 1.0, 1.0)
-    end
-    if self.chainNextToggleBtn.check then
-      if hideChain then self.chainNextToggleBtn.check:Hide() else self.chainNextToggleBtn.check:Show() end
+    if self.chainNextToggleBtn.label then
+      self.chainNextToggleBtn.label:SetTextColor(hideChain and 0.50 or 1.0, hideChain and 0.50 or 0.82, hideChain and 0.50 or 0.15)
     end
   end
   if self.collapseBtn then
-    local collapsed = TheFlowDB.collapsed and true or false
-    if self.collapseBtn.icon then
-      self.collapseBtn.icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
-      self.collapseBtn.icon:SetTexCoord(0, 1, 0, 1)
-    end
+    self.collapseBtn.label:SetTextColor(1.0, 0.82, 0.15)
   end
   if self.ignoredViewBtn then
     if self.ignoredViewBtn.SetBackdropBorderColor then
@@ -4013,12 +4062,50 @@ function Flow:CreateUI()
     Flow:CheckOverlapAndAutoCollapse()
   end)
 
-  self.title = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  self.title:SetPoint("TOPLEFT", 12, -10)
-  self.title:SetPoint("RIGHT", -130, 0)
+  local zoneDropdownBtn = CreateFrame("Button", nil, self)
+  zoneDropdownBtn:SetSize(310, 30)
+  zoneDropdownBtn:SetPoint("TOPLEFT", 7, -4)
+  zoneDropdownBtn:SetFrameLevel(self:GetFrameLevel() + 2)
+  self.zoneDropdownBtn = zoneDropdownBtn
+
+  self.title = zoneDropdownBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  self.title:SetPoint("TOPLEFT", 5, -6)
+  self.title:SetPoint("RIGHT", -18, 0)
   self.title:SetJustifyH("LEFT")
   self.title:SetWordWrap(false)
   self.title:SetText(string.format(L_ZONE_FMT, L_LOADING_DB))
+
+  local dropdownMark = zoneDropdownBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  dropdownMark:SetPoint("RIGHT", -2, 0)
+  dropdownMark:SetText("v")
+
+  local zoneMenu = CreateFrame("Frame", "TheFlowZoneDropdownMenu", UIParent, "UIDropDownMenuTemplate")
+  UIDropDownMenu_Initialize(zoneMenu, function(_, level)
+    if level ~= 1 then return end
+    local info = UIDropDownMenu_CreateInfo()
+    info.text = L.CURRENT_ZONE
+    info.checked = (tonumber(TheFlowDB.selectedZoneAreaID) or 0) <= 0
+    info.func = function()
+      TheFlowDB.selectedZoneAreaID = 0
+      Flow:Refresh(false, false)
+    end
+    UIDropDownMenu_AddButton(info, level)
+
+    for _, zone in ipairs(DB:GetAvailableZones()) do
+      local areaID = zone.areaID
+      info = UIDropDownMenu_CreateInfo()
+      info.text = zone.name
+      info.checked = tonumber(TheFlowDB.selectedZoneAreaID) == areaID
+      info.func = function()
+        TheFlowDB.selectedZoneAreaID = areaID
+        Flow:Refresh(false, false)
+      end
+      UIDropDownMenu_AddButton(info, level)
+    end
+  end, "MENU")
+  zoneDropdownBtn:SetScript("OnClick", function()
+    ToggleDropDownMenu(1, nil, zoneMenu, zoneDropdownBtn, 0, 0)
+  end)
 
   local spinnerFrame = CreateFrame("Frame", nil, self)
   spinnerFrame:SetSize(16, 16)
@@ -4046,7 +4133,7 @@ function Flow:CreateUI()
     GameTooltip:Hide()
   end)
 
-  local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
+  local collapseBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 4)
   collapseBtn:SetPoint("TOPRIGHT", -6, -7)
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
@@ -4064,7 +4151,7 @@ function Flow:CreateUI()
   collapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.collapseBtn = collapseBtn
 
-  local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
+  local ignoredViewBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 3)
   ignoredViewBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
   ignoredViewBtn:SetScript("OnClick", function()
     self.showingIgnoredView = not self.showingIgnoredView
@@ -4079,7 +4166,7 @@ function Flow:CreateUI()
   ignoredViewBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.ignoredViewBtn = ignoredViewBtn
 
-  local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
+  local futureStepsToggleBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 2)
   futureStepsToggleBtn:SetPoint("RIGHT", ignoredViewBtn, "LEFT", -4, 0)
   futureStepsToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideFutureSteps = not (TheFlowDB.hideFutureSteps and true or false)
@@ -4094,7 +4181,7 @@ function Flow:CreateUI()
   futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.futureStepsToggleBtn = futureStepsToggleBtn
 
-  local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\Icons\INV_Misc_Book_09")
+  local chainNextToggleBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 1)
   chainNextToggleBtn:SetPoint("RIGHT", futureStepsToggleBtn, "LEFT", -4, 0)
   chainNextToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideChainNext = not (TheFlowDB.hideChainNext and true or false)
@@ -5137,7 +5224,7 @@ local function InitSettings()
   end
 
   local questTypesBox = CreateFrame("Frame", nil, opts, "BackdropTemplate")
-  questTypesBox:SetSize(246, 312)
+  questTypesBox:SetSize(246, 286)
   questTypesBox:SetPoint("TOPLEFT", 12, -38)
   if questTypesBox.SetBackdrop then
     questTypesBox:SetBackdrop({
@@ -5158,12 +5245,11 @@ local function InitSettings()
   MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 6, -76)
   MakeCheck(questTypesBox, L.OPT_REGULAR, "showRegularQuests", 6, -102)
   MakeCheck(questTypesBox, L.OPT_EVENT, "showEventQuests", 6, -128)
-  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 6, -154)
-  MakeCheck(questTypesBox, L.OPT_REPEATABLE, "showRepeatableQuests", 6, -180)
-  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -206)
-  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -232)
-  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -258)
-  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -284)
+  MakeCheck(questTypesBox, L.OPT_REPEATABLE, "showRepeatableQuests", 6, -154)
+  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -180)
+  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -206)
+  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -232)
+  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -258)
 
   MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -358, function()
     Flow:ApplyBlizzardTrackerVisibility()
