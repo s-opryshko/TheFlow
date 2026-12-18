@@ -1471,23 +1471,20 @@ local function ArePrerequisitesSatisfied(q, allowReturningPreQuests)
 end
 
 local function IsQuestEligible(q, allowReturningPreQuests)
-  if IsQuestCompleted(q.id) then return false end
-
-  if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then
-    return false
-  end
-
   local isActive = IsQuestActive(q.id)
-  local playerLevel = UnitLevel("player") or 1
+  if not isActive then
+    if IsQuestCompleted(q.id) then return false end
+    if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then return false end
 
-  if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
-    local bitMask = CLASS_BITS[playerClass] or 0
-    if bit.band(q.requiredClasses, bitMask) == 0 then return false end
-  end
-
-  if type(q.requiredRaces) == "number" and q.requiredRaces > 0 then
-    local factionMask = (playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK
-    if bit.band(q.requiredRaces, factionMask) == 0 then return false end
+    local playerLevel = UnitLevel("player") or 1
+    if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
+      local bitMask = CLASS_BITS[playerClass] or 0
+      if bit.band(q.requiredClasses, bitMask) == 0 then return false end
+    end
+    if type(q.requiredRaces) == "number" and q.requiredRaces > 0 then
+      local factionMask = (playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK
+      if bit.band(q.requiredRaces, factionMask) == 0 then return false end
+    end
   end
 
   -- Apply settings toggles to quests in ALL states (active, untracked/available, chain)
@@ -1530,7 +1527,7 @@ local function IsQuestEligible(q, allowReturningPreQuests)
     end
   end
 
-  if type(q.exclusiveTo) == "table" then
+  if not isActive and type(q.exclusiveTo) == "table" then
     for _, exID in ipairs(q.exclusiveTo) do
       if IsQuestCompleted(exID) or IsQuestActive(exID) then
         return false
