@@ -76,11 +76,8 @@ local LOCALE_STRINGS = {
     RETURN_QUEST = COMPLETE or "Turn In",
     STARTS_FROM = "Starts from: %s",
     COMPLETE_OBJ = "Complete objective",
-    TAKE = "Взять:",
-    TURN_IN = "Сдать:",
     FAILED = "Failed",
     IN_PROGRESS = "In Progress",
-    LOCKED = "Далее:",
     QUEST_ID_FMT = "Quest ID: |cff9ca3af#%d|r",
     OBJECTIVES_HDR = "|cffffd100Objectives:|r",
     DROPS_HDR = "|cffffd100Dropped by (in this zone):|r",
@@ -140,11 +137,8 @@ local LOCALE_STRINGS = {
     RETURN_QUEST = "Сдать",
     STARTS_FROM = "Начинает: %s",
     COMPLETE_OBJ = "Выполнить задание",
-    TAKE = "Взять:",
-    TURN_IN = "Сдать:",
     FAILED = "Провалено",
     IN_PROGRESS = "В процессе",
-    LOCKED = "Далее:",
     QUEST_ID_FMT = "ID задания: |cff9ca3af#%d|r",
     OBJECTIVES_HDR = "|cffffd100Цели:|r",
     DROPS_HDR = "|cffffd100Выпадает с (в этой зоне):|r",
@@ -225,10 +219,7 @@ local L_GIVER_LABEL = L.GIVER_LABEL
 local L_TAKER_LABEL = L.TAKER_LABEL
 local L_RETURN_QUEST = ToCamelCaseStatus(L.RETURN_QUEST)
 local L_COMPLETE_OBJ = L.COMPLETE_OBJ
-local L_TAKE_LABEL = L.TAKE
-local L_TURN_IN_LABEL = L.TURN_IN
 local L_FAILED_LABEL = ToCamelCaseStatus(L.FAILED)
-local L_LOCKED_LABEL = (CLIENT_LOCALE == "ruRU") and L.LOCKED or ToCamelCaseStatus(L.LOCKED)
 
 local activeQuestMap = {}
 
@@ -2153,17 +2144,39 @@ function Flow:ToggleCardPassive(cardKey)
   self:Refresh(false, false)
 end
 
-function Flow:IsCardIgnored(cardKey)
-  if not cardKey or type(TheFlowDB.ignoredCards) ~= "table" then return false end
-  return TheFlowDB.ignoredCards[cardKey] ~= nil
+function Flow:RebuildIgnoredQuestIndex()
+  local ignoredQuestIDs = {}
+  for key, record in pairs(TheFlowDB.ignoredCards or {}) do
+    local questID = type(key) == "string" and tonumber(key:match("^Q:(%d+)$"))
+    if questID then
+      ignoredQuestIDs[questID] = true
+    end
+    local quests = type(record) == "table" and record.orderedQuests
+    if type(quests) == "table" then
+      for _, q in ipairs(quests) do
+        if type(q) == "table" and type(q.questID) == "number" then
+          ignoredQuestIDs[q.questID] = true
+        end
+      end
+    end
+  end
+  self.ignoredQuestIDs = ignoredQuestIDs
 end
 
-function Flow:IgnoreCard(cardData)
-  if not cardData or not cardData.cardKey then return end
+function Flow:IsQuestIgnored(questID)
+  return self.ignoredQuestIDs and self.ignoredQuestIDs[questID] == true or false
+end
+
+function Flow:IgnoreQuest(q)
+  if not q or not q.questID then return end
   TheFlowDB.ignoredCards = TheFlowDB.ignoredCards or {}
-  local questsSnap = {}
-  for _, q in ipairs(cardData.orderedQuests or {}) do
-    questsSnap[#questsSnap + 1] = {
+  local key = "Q:" .. tostring(q.questID)
+  TheFlowDB.ignoredCards[key] = {
+    cardKey = key,
+    character = GetCurrentCharacterKey(),
+    timestamp = time and time() or 0,
+    zoneName = q.zoneName or "",
+    orderedQuests = {{
       questID = q.questID,
       name = q.name,
       level = q.level,
@@ -2176,22 +2189,44 @@ function Flow:IgnoreCard(cardData)
       uiMapID = q.uiMapID,
       zoneName = q.zoneName,
       isNearbyZone = q.isNearbyZone,
-    }
-  end
-  TheFlowDB.ignoredCards[cardData.cardKey] = {
-    cardKey = cardData.cardKey,
-    character = GetCurrentCharacterKey(),
-    timestamp = time and time() or 0,
-    zoneName = cardData.zoneName or "",
-    orderedQuests = questsSnap,
+    }},
   }
   self:Refresh(false, false)
 end
 
-function Flow:UnignoreCard(cardKey)
-  if not cardKey or type(TheFlowDB.ignoredCards) ~= "table" then return end
-  TheFlowDB.ignoredCards[cardKey] = nil
+function Flow:UnignoreQuest(questID)
+  if not questID or type(TheFlowDB.ignoredCards) ~= "table" then return end
+  for key, record in pairs(TheFlowDB.ignoredCards) do
+    if key == "Q:" .. tostring(questID) then
+      TheFlowDB.ignoredCards[key] = nil
+    end
+    if type(record) == "table" and type(record.orderedQuests) == "table" then
+      for i = #record.orderedQuests, 1, -1 do
+        local ignoredQuest = record.orderedQuests[i]
+        if type(ignoredQuest) == "table" and ignoredQuest.questID == questID then
+          table.remove(record.orderedQuests, i)
+        end
+      end
+      if #record.orderedQuests == 0 then
+        TheFlowDB.ignoredCards[key] = nil
+      end
+    end
+  end
   self:Refresh(false, false)
+end
+
+local function FilterIgnoredQuests(card)
+  local visibleQuests = {}
+  for _, q in ipairs(card.orderedQuests or {}) do
+    if not Flow:IsQuestIgnored(q.questID) then
+      visibleQuests[#visibleQuests + 1] = q
+    end
+  end
+  if #visibleQuests == 0 then return false end
+  card.orderedQuests = visibleQuests
+  card.members = visibleQuests
+  card.primaryQuest = visibleQuests[1]
+  return true
 end
 
 function Flow:PersistCustomOrderFromCards(cards)
@@ -3063,6 +3098,7 @@ function Flow:BuildQuestCards()
     return {}, "QuestieDB not loaded", 0, 0, false
   end
 
+  self:RebuildIgnoredQuestIndex()
   RebuildActiveQuestMap()
 
   local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -3105,7 +3141,7 @@ function Flow:BuildQuestCards()
   )
   candCount = candCount + (pCand or 0)
   for _, g in ipairs(primaryGroups) do
-    if not self:IsCardIgnored(g.cardKey) then
+    if FilterIgnoredQuests(g) then
       cards[#cards + 1] = g
     end
   end
@@ -3131,19 +3167,18 @@ function Flow:BuildQuestCards()
     for _, g in ipairs(parentGroups) do
       local filtered = {}
       for _, qEntry in ipairs(g.orderedQuests) do
-        if not seenQuestIDs[qEntry.questID] then
+        if not self:IsQuestIgnored(qEntry.questID) and not seenQuestIDs[qEntry.questID] then
           seenQuestIDs[qEntry.questID] = true
           filtered[#filtered + 1] = qEntry
         end
       end
       if #filtered > 0 then
         g.orderedQuests = filtered
+        g.members = filtered
         g.primaryQuest = filtered[1]
         g.cardKey = BuildGroupKey(filtered)
         g.isUserPassive = self:IsCardPassive(g.cardKey)
-        if not self:IsCardIgnored(g.cardKey) then
-          cards[#cards + 1] = g
-        end
+        cards[#cards + 1] = g
       end
     end
   end
@@ -3175,7 +3210,7 @@ function Flow:BuildQuestCards()
           fallbackZoneNames[#fallbackZoneNames + 1] = nName
         end
         for _, c in ipairs(nCards) do
-          if not self:IsCardIgnored(c.cardKey) then
+          if FilterIgnoredQuests(c) then
             nearbyCollected[#nearbyCollected + 1] = c
           end
         end
@@ -3280,7 +3315,7 @@ local MIN_FONT_SIZE = 8
 local MAX_FONT_SIZE = 20
 local HEADER_BTN_SIZE = 28
 local DRAG_HANDLE_WIDTH = 28
-local IGNORE_BTN_WIDTH = 24
+local QUEST_ACTION_WIDTH = 24
 local CARD_WIDTH = 442
 local SCROLLBAR_RESERVE = 24
 local WINDOW_WIDTH_NO_SCROLL = CARD_WIDTH + 22
@@ -3846,7 +3881,7 @@ function Flow:UpdateSpinnerVisual(elapsed)
   self.spinnerTex:SetRotation(math.rad(self.spinnerAngle))
 end
 
-local function CreateHeaderNumberButton(parent, size, number)
+local function CreateHeaderIconButton(parent, size, iconTexture)
   local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
   btn:SetSize(size, size)
   if btn.SetBackdrop then
@@ -3859,12 +3894,12 @@ local function CreateHeaderNumberButton(parent, size, number)
     btn:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
     btn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
   end
-  local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  label:SetPoint("CENTER", 0, 0)
-  local fontPath, _, flags = label:GetFont()
-  label:SetFont(fontPath, 19, flags)
-  label:SetText(tostring(number))
-  btn.label = label
+  local icon = btn:CreateTexture(nil, "ARTWORK")
+  icon:SetPoint("TOPLEFT", 3, -3)
+  icon:SetPoint("BOTTOMRIGHT", -3, 3)
+  icon:SetTexture(iconTexture)
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  btn.icon = icon
 
   local hl = btn:CreateTexture(nil, "HIGHLIGHT")
   hl:SetAllPoints()
@@ -3875,18 +3910,21 @@ end
 function Flow:UpdateHeaderToggleButtons()
   if self.futureStepsToggleBtn then
     local hideFuture = TheFlowDB.hideFutureSteps and true or false
-    if self.futureStepsToggleBtn.label then
-      self.futureStepsToggleBtn.label:SetTextColor(hideFuture and 0.50 or 1.0, hideFuture and 0.50 or 0.82, hideFuture and 0.50 or 0.15)
+    if self.futureStepsToggleBtn.icon then
+      local tint = hideFuture and 0.45 or 1.0
+      self.futureStepsToggleBtn.icon:SetVertexColor(tint, tint, tint, 1)
     end
   end
   if self.chainNextToggleBtn then
     local hideChain = TheFlowDB.hideChainNext and true or false
-    if self.chainNextToggleBtn.label then
-      self.chainNextToggleBtn.label:SetTextColor(hideChain and 0.50 or 1.0, hideChain and 0.50 or 0.82, hideChain and 0.50 or 0.15)
+    if self.chainNextToggleBtn.icon then
+      local tint = hideChain and 0.45 or 1.0
+      self.chainNextToggleBtn.icon:SetVertexColor(tint, tint, tint, 1)
     end
   end
   if self.collapseBtn then
-    self.collapseBtn.label:SetTextColor(1.0, 0.82, 0.15)
+    self.collapseBtn.icon:SetTexture(TheFlowDB.collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+    self.collapseBtn.icon:SetTexCoord(0, 1, 0, 1)
   end
   if self.ignoredViewBtn then
     if self.ignoredViewBtn.SetBackdropBorderColor then
@@ -4062,25 +4100,12 @@ function Flow:CreateUI()
     Flow:CheckOverlapAndAutoCollapse()
   end)
 
-  local zoneDropdownBtn = CreateFrame("Button", nil, self)
-  zoneDropdownBtn:SetSize(310, 30)
-  zoneDropdownBtn:SetPoint("TOPLEFT", 7, -4)
-  zoneDropdownBtn:SetFrameLevel(self:GetFrameLevel() + 2)
-  self.zoneDropdownBtn = zoneDropdownBtn
-
-  self.title = zoneDropdownBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  self.title:SetPoint("TOPLEFT", 5, -6)
-  self.title:SetPoint("RIGHT", -18, 0)
-  self.title:SetJustifyH("LEFT")
-  self.title:SetWordWrap(false)
-  self.title:SetText(string.format(L_ZONE_FMT, L_LOADING_DB))
-
-  local dropdownMark = zoneDropdownBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  dropdownMark:SetPoint("RIGHT", -2, 0)
-  dropdownMark:SetText("v")
-
-  local zoneMenu = CreateFrame("Frame", "TheFlowZoneDropdownMenu", UIParent, "UIDropDownMenuTemplate")
-  UIDropDownMenu_Initialize(zoneMenu, function(_, level)
+  local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
+  zoneDropdown:SetPoint("TOPLEFT", -15, -4)
+  UIDropDownMenu_SetWidth(zoneDropdown, 285)
+  UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
+  self.zoneDropdown = zoneDropdown
+  UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
     if level ~= 1 then return end
     local info = UIDropDownMenu_CreateInfo()
     info.text = L.CURRENT_ZONE
@@ -4102,14 +4127,10 @@ function Flow:CreateUI()
       end
       UIDropDownMenu_AddButton(info, level)
     end
-  end, "MENU")
-  zoneDropdownBtn:SetScript("OnClick", function()
-    ToggleDropDownMenu(1, nil, zoneMenu, zoneDropdownBtn, 0, 0)
   end)
 
   local spinnerFrame = CreateFrame("Frame", nil, self)
   spinnerFrame:SetSize(16, 16)
-  spinnerFrame:SetPoint("LEFT", self.title, "RIGHT", 4, 0)
   spinnerFrame:EnableMouse(true)
 
   local spinnerBg = spinnerFrame:CreateTexture(nil, "BACKGROUND")
@@ -4133,7 +4154,7 @@ function Flow:CreateUI()
     GameTooltip:Hide()
   end)
 
-  local collapseBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 4)
+  local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
   collapseBtn:SetPoint("TOPRIGHT", -6, -7)
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
@@ -4151,7 +4172,7 @@ function Flow:CreateUI()
   collapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.collapseBtn = collapseBtn
 
-  local ignoredViewBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 3)
+  local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
   ignoredViewBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
   ignoredViewBtn:SetScript("OnClick", function()
     self.showingIgnoredView = not self.showingIgnoredView
@@ -4166,7 +4187,7 @@ function Flow:CreateUI()
   ignoredViewBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.ignoredViewBtn = ignoredViewBtn
 
-  local futureStepsToggleBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 2)
+  local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
   futureStepsToggleBtn:SetPoint("RIGHT", ignoredViewBtn, "LEFT", -4, 0)
   futureStepsToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideFutureSteps = not (TheFlowDB.hideFutureSteps and true or false)
@@ -4181,7 +4202,7 @@ function Flow:CreateUI()
   futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.futureStepsToggleBtn = futureStepsToggleBtn
 
-  local chainNextToggleBtn = CreateHeaderNumberButton(self, HEADER_BTN_SIZE, 1)
+  local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Book_09")
   chainNextToggleBtn:SetPoint("RIGHT", futureStepsToggleBtn, "LEFT", -4, 0)
   chainNextToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideChainNext = not (TheFlowDB.hideChainNext and true or false)
@@ -4195,6 +4216,7 @@ function Flow:CreateUI()
   end)
   chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.chainNextToggleBtn = chainNextToggleBtn
+  spinnerFrame:SetPoint("RIGHT", chainNextToggleBtn, "LEFT", -5, 0)
 
   self:UpdateHeaderToggleButtons()
 
@@ -4510,31 +4532,6 @@ function Flow:GetOrCreateCardBox(cardIndex)
 
   box.dragHandle = dragHandle
 
-  local ignoreBtn = CreateFrame("Button", nil, box)
-  ignoreBtn:SetSize(20, 20)
-  ignoreBtn:SetPoint("TOPRIGHT", box, "TOPRIGHT", -6, -6)
-  local igIcon = ignoreBtn:CreateTexture(nil, "ARTWORK")
-  igIcon:SetAllPoints()
-  igIcon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
-  ignoreBtn.icon = igIcon
-  local igHl = ignoreBtn:CreateTexture(nil, "HIGHLIGHT")
-  igHl:SetAllPoints()
-  igHl:SetColorTexture(1, 0.3, 0.3, 0.25)
-  ignoreBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
-    GameTooltip:AddLine(box.isIgnoredCard and L.UNIGNORE_TIP or L.IGNORE_TIP)
-    GameTooltip:Show()
-  end)
-  ignoreBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  ignoreBtn:SetScript("OnClick", function()
-    if box.isIgnoredCard and box.cardKey then
-      Flow:UnignoreCard(box.cardKey)
-    elseif box.cardDataRef then
-      Flow:IgnoreCard(box.cardDataRef)
-    end
-  end)
-  box.ignoreBtn = ignoreBtn
-
   local charLabel = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   charLabel:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 10, 6)
   charLabel:SetJustifyH("LEFT")
@@ -4570,6 +4567,24 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
 
   local fontPath, _, flags = GameFontHighlightSmall:GetFont()
   btn.text:SetFont(fontPath, TheFlowDB.fontSize or 12, flags)
+
+  local actionBtn = CreateFrame("Button", nil, btn)
+  actionBtn:SetSize(18, 18)
+  actionBtn:SetPoint("TOPRIGHT", 0, -2)
+  actionBtn:RegisterForClicks("LeftButtonUp")
+  local actionIcon = actionBtn:CreateTexture(nil, "ARTWORK")
+  actionIcon:SetAllPoints()
+  actionBtn.icon = actionIcon
+  local actionHighlight = actionBtn:CreateTexture(nil, "HIGHLIGHT")
+  actionHighlight:SetAllPoints()
+  actionHighlight:SetColorTexture(1, 0.3, 0.3, 0.25)
+  actionBtn:SetScript("OnEnter", function(selfBtn)
+    GameTooltip:SetOwner(selfBtn, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(box.isIgnoredCard and L.UNIGNORE_TIP or L.IGNORE_TIP)
+    GameTooltip:Show()
+  end)
+  actionBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  btn.actionBtn = actionBtn
 
   btn:SetScript("OnEnter", function(selfBtn)
     local qData = selfBtn.questData
@@ -4714,23 +4729,23 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   local btn = self:GetOrCreateBoxQuestButton(box, btnIndex)
   btn.questData = q
   btn:SetWidth(contentWidth)
-  btn.text:SetWidth(contentWidth - 4)
+  btn.text:SetWidth(contentWidth - QUEST_ACTION_WIDTH - 4)
+  btn.actionBtn.icon:SetTexture(box.isIgnoredCard and "Interface\\Buttons\\UI-RefreshButton" or "Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+  btn.actionBtn:SetScript("OnClick", function()
+    if box.isIgnoredCard then
+      Flow:UnignoreQuest(q.questID)
+    else
+      Flow:IgnoreQuest(q)
+    end
+  end)
+  btn.actionBtn:Show()
 
   local lines = {}
   local isNotTaken = (q.status == "Available" or q.status == "ChainLocked")
   local titleColor = isNotTaken and "|cff7a828e" or GetBlizzardQuestColorHex(q.level, isPassiveCard)
 
   local statusPrefix = ""
-  if isNotTaken then
-    if q.status == "ChainLocked" then
-      statusPrefix = string.format("|cff7a828e%s|r ", L_LOCKED_LABEL)
-    else
-      statusPrefix = string.format("|cffff3333%s|r ", L_TAKE_LABEL)
-    end
-  elseif q.status == "TurnIn" then
-    local completeColor = isPassiveCard and "|cff5c8a75" or "|cff34d399"
-    statusPrefix = string.format("%s%s|r ", completeColor, L_TURN_IN_LABEL)
-  elseif q.status == "Failed" then
+  if q.status == "Failed" then
     local failColor = isPassiveCard and "|cff7f3f3f" or "|cffff3333"
     statusPrefix = string.format("%s%s|r ", failColor, L_FAILED_LABEL)
   end
@@ -4806,7 +4821,6 @@ function Flow:RenderAllCards()
       b:Hide()
     end
     if box.charLabel then box.charLabel:Hide() end
-    if box.ignoreBtn then box.ignoreBtn:Hide() end
     box.isIgnoredCard = false
     box.cardDataRef = nil
     box:Hide()
@@ -4824,7 +4838,7 @@ function Flow:RenderAllCards()
 
   if self.showingIgnoredView then
     local contentLeft = CARD_CONTENT_LEFT_NO_DRAG
-    local contentWidth = CARD_WIDTH - contentLeft - IGNORE_BTN_WIDTH - 10
+    local contentWidth = CARD_WIDTH - contentLeft - QUEST_ACTION_WIDTH - 10
     local list = {}
     if type(TheFlowDB.ignoredCards) == "table" then
       for _, rec in pairs(TheFlowDB.ignoredCards) do
@@ -4848,6 +4862,7 @@ function Flow:RenderAllCards()
       emptyBox.isUserPassive = false
       ApplyCardVisualStyle(emptyBox, false, false)
       local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
+      emptyBtn.actionBtn:Hide()
       emptyBtn:SetWidth(CARD_WIDTH - 16)
       emptyBtn.text:SetWidth(CARD_WIDTH - 20)
       emptyBtn.text:SetText(L.NO_IGNORED)
@@ -4880,10 +4895,6 @@ function Flow:RenderAllCards()
           innerY = self:RenderQuestEntryInBox(box, btnIndex, q, innerY, false, contentLeft, contentWidth)
         end
 
-        if box.ignoreBtn then
-          box.ignoreBtn.icon:SetTexture("Interface\\Buttons\\UI-RefreshButton")
-          box.ignoreBtn:Show()
-        end
         if box.charLabel then
           box.charLabel:SetText(string.format(L.IGNORED_BY_FMT, rec.character or "?"))
           box.charLabel:Show()
@@ -4908,7 +4919,7 @@ function Flow:RenderAllCards()
   local hidePassiveSteps = (TheFlowDB.hideFutureSteps == true)
   local showDragBar = not hidePassiveSteps
   local contentLeft = showDragBar and CARD_CONTENT_LEFT_WITH_DRAG or CARD_CONTENT_LEFT_NO_DRAG
-  local contentWidth = CARD_WIDTH - contentLeft - IGNORE_BTN_WIDTH - 10
+  local contentWidth = CARD_WIDTH - contentLeft - QUEST_ACTION_WIDTH - 10
 
   local total = #self.currentCards
   if total == 0 then
@@ -4920,6 +4931,7 @@ function Flow:RenderAllCards()
     ApplyCardVisualStyle(emptyBox, true, showDragBar)
 
     local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
+    emptyBtn.actionBtn:Hide()
     emptyBtn:SetWidth(contentWidth)
     emptyBtn.text:SetWidth(contentWidth - 4)
     emptyBtn.text:SetText(string.format(L.NO_QUESTS, self.lastCandCount or 0, self.lastDbCount or 0))
@@ -4979,11 +4991,6 @@ function Flow:RenderAllCards()
 
     ApplyCardVisualStyle(box, not isPassiveCard, showDragBar)
 
-    if box.ignoreBtn then
-      box.ignoreBtn.icon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
-      box.ignoreBtn:Show()
-    end
-
     local innerY = 10
     local btnIndex = 0
     local hideChainNext = (TheFlowDB.hideChainNext == true)
@@ -5017,7 +5024,7 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
 
   local ok, cards, zoneName, dbCount, candCount, isNearbyFallback = pcall(function() return self:BuildQuestCards() end)
   if not ok then
-    self.title:SetText("|cffff4444Error:|r " .. tostring(cards))
+    UIDropDownMenu_SetText(self.zoneDropdown, "|cffff4444Error:|r " .. tostring(cards))
     return
   end
 
@@ -5026,9 +5033,9 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
   self.lastCandCount = candCount
 
   if isNearbyFallback then
-    self.title:SetText(string.format(L_NEARBY_FMT, zoneName))
+    UIDropDownMenu_SetText(self.zoneDropdown, string.format(L_NEARBY_FMT, zoneName))
   else
-    self.title:SetText(string.format(L_ZONE_FMT, zoneName))
+    UIDropDownMenu_SetText(self.zoneDropdown, string.format(L_ZONE_FMT, zoneName))
   end
   self:ApplyCollapsedState()
   self:ApplyBlizzardTrackerVisibility()
