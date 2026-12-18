@@ -104,11 +104,12 @@ local LOCALE_STRINGS = {
     RCLICK_INAC = "|cfff87171Right-Click:|r Move to passive",
     RCLICK_ACT = "|cff34d399Right-Click:|r Return to active",
     COLLAPSE_TIP = "Collapse / Expand",
-    FUTURE_TIP = "Hide / Show Passive Steps",
+    FUTURE_SHOW_ALL = "Show all quests",
+    FUTURE_NEARBY_ONLY = "Show only quests near me",
     NO_QUESTS = "|cff9ca3afNo quests matched in this or nearby zones (Candidates: %d / DB total: %d).\nCheck Settings or click Refresh.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     CURRENT_ZONE = "Current Zone",
-    CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests (Далее:)",
+    CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests",
     OPT_GREY = "Show Grey Quests",
     OPT_GREEN = "Show Green Quests",
     OPT_ORANGE = "Show Orange Quests",
@@ -167,11 +168,12 @@ local LOCALE_STRINGS = {
     RCLICK_INAC = "|cfff87171ПКМ:|r В пассивные",
     RCLICK_ACT = "|cff34d399ПКМ:|r Вернуть в активные",
     COLLAPSE_TIP = "Свернуть / Развернуть",
-    FUTURE_TIP = "Скрыть / Показать пассивные шаги",
+    FUTURE_SHOW_ALL = "Показать все",
+    FUTURE_NEARBY_ONLY = "Показать только квесты возле меня",
     NO_QUESTS = "|cff9ca3afЗадания не найдены в текущей или соседних зонах (Кандидаты: %d / Всего в БД: %d).\nПроверьте настройки или нажмите Обновить.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     CURRENT_ZONE = "Текущая зона",
-    CHAIN_NEXT_TIP = "Показать / Скрыть задания далее по цепочке (Далее:)",
+    CHAIN_NEXT_TIP = "Показать / Скрыть следующие задания в цепочке",
     OPT_GREY = "Серые задания",
     OPT_GREEN = "Зелёные задания",
     OPT_ORANGE = "Оранжевые задания",
@@ -2750,7 +2752,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
 
       local function MakeStepEntry(sq, isPrereq, stepIdx, rootID)
-        if not IsQuestRelevantForTargetZone(sq) then return nil end
+        if not MatchesQuestTypeSettings(sq) or not IsQuestRelevantForTargetZone(sq) then return nil end
         local st = GetQuestStatus(sq, true)
         if not IsQuestActive(sq.id) and not ArePrerequisitesSatisfied(sq, true) then
           st = "ChainLocked"
@@ -2844,7 +2846,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             if not nq then break end
             if not IsQuestCompleted(nq.id) then
               local canAdd = (eligibleByID[nq.id] ~= nil) or IsQuestEligible(nq, true) or (not ArePrerequisitesSatisfied(nq, true))
-              if canAdd and IsQuestRelevantForTargetZone(nq) then
+              if canAdd and MatchesQuestTypeSettings(nq) and IsQuestRelevantForTargetZone(nq) then
                 chainSteps[#chainSteps + 1] = { quest = nq, step = (m.chainStep or 1) + steps }
               end
               local stepMobs = GetQuestMobSet(nq)
@@ -4244,7 +4246,7 @@ function Flow:CreateUI()
   end)
   futureStepsToggleBtn:SetScript("OnEnter", function(btn)
     GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-    GameTooltip:AddLine(L.FUTURE_TIP)
+    GameTooltip:AddLine(TheFlowDB.hideFutureSteps and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
     GameTooltip:Show()
   end)
   futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
