@@ -3376,6 +3376,9 @@ local SCROLLBAR_RESERVE = 24
 local WINDOW_WIDTH = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
 local CARD_CONTENT_LEFT_WITH_DRAG = DRAG_HANDLE_WIDTH + 6
 local CARD_CONTENT_LEFT_NO_DRAG = 8
+local function GetCurrentCardWidth()
+  return Flow.contentFrame and Flow.contentFrame:GetWidth() or CARD_WIDTH
+end
 
 local L_LOADING_DB = L.LOADING_DB
 local L_CLICK_MAP = L.CLICK_MAP
@@ -4019,6 +4022,7 @@ end
 
 function Flow:ApplyCollapsedState()
   local collapsed = TheFlowDB.collapsed and true or false
+  local left, top = self:GetLeft(), self:GetTop()
   self:UpdateHeaderToggleButtons()
   if self.scrollFrame then
     if collapsed then
@@ -4030,6 +4034,10 @@ function Flow:ApplyCollapsedState()
       self.scrollFrame:Show()
       self:RenderAllCards()
     end
+  end
+  if left and top then
+    self:ClearAllPoints()
+    self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", left, top - (UIParent:GetTop() or 0))
   end
 end
 
@@ -4056,10 +4064,11 @@ end
 local function EnsureDropIndicator(parent)
   if Flow.dropIndicator then
     Flow.dropIndicator:SetParent(parent)
+    Flow.dropIndicator:SetWidth(GetCurrentCardWidth() - 6)
     return Flow.dropIndicator
   end
   local bar = CreateFrame("Frame", nil, parent)
-  bar:SetSize(CARD_WIDTH - 6, 4)
+  bar:SetSize(GetCurrentCardWidth() - 6, 4)
   bar:SetFrameLevel(200)
   local tex = bar:CreateTexture(nil, "OVERLAY")
   tex:SetAllPoints()
@@ -4340,15 +4349,19 @@ end
 function Flow:UpdateScrollbarVisibility(contentHeight)
   if not self.scrollFrame then return end
   self:SetWidth(WINDOW_WIDTH)
-  self.scrollFrame:ClearAllPoints()
-  self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
-  self.scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
   if TheFlowDB.collapsed then
+    self.scrollFrame:ClearAllPoints()
+    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
+    self.scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
     if self.scrollBar then self.scrollBar:Hide() end
     return
   end
   local viewH = self.scrollFrame:GetHeight() or 0
   local needsScroll = (contentHeight or 0) > (viewH + 1)
+  local oldCardWidth = self.contentFrame and self.contentFrame:GetWidth()
+  self.scrollFrame:ClearAllPoints()
+  self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
+  self.scrollFrame:SetPoint("BOTTOMRIGHT", needsScroll and -(10 + SCROLLBAR_RESERVE) or -10, 10)
   if needsScroll then
     if self.scrollBar then
       self.scrollBar:Show()
@@ -4358,6 +4371,11 @@ function Flow:UpdateScrollbarVisibility(contentHeight)
     if self.scrollBar then
       self.scrollBar:Hide()
     end
+  end
+  local cardWidth = CARD_WIDTH + (needsScroll and 0 or SCROLLBAR_RESERVE)
+  if self.contentFrame and oldCardWidth ~= cardWidth then
+    self.contentFrame:SetWidth(cardWidth)
+    self:RenderAllCards()
   end
 end
 
@@ -4476,10 +4494,11 @@ end
 
 function Flow:GetOrCreateSectionHeader(idx)
   if self.sectionHeaders[idx] then
+    self.sectionHeaders[idx]:SetSize(GetCurrentCardWidth(), 16)
     return self.sectionHeaders[idx]
   end
   local hdr = CreateFrame("Frame", nil, self.contentFrame)
-  hdr:SetSize(CARD_WIDTH, 16)
+  hdr:SetSize(GetCurrentCardWidth(), 16)
   local lbl = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   lbl:SetPoint("LEFT", 4, 0)
   lbl:SetJustifyH("LEFT")
@@ -4499,10 +4518,11 @@ end
 
 function Flow:GetOrCreateCardBox(cardIndex)
   if self.cardBoxes[cardIndex] then
+    self.cardBoxes[cardIndex]:SetWidth(GetCurrentCardWidth())
     return self.cardBoxes[cardIndex]
   end
   local box = CreateFrame("Frame", nil, self.contentFrame, "BackdropTemplate")
-  box:SetWidth(CARD_WIDTH)
+  box:SetWidth(GetCurrentCardWidth())
   box:EnableMouse(true)
   if box.SetBackdrop then
     box:SetBackdrop({
@@ -4910,7 +4930,8 @@ function Flow:RenderAllCards()
 
   if self.showingIgnoredView then
     local contentLeft = CARD_CONTENT_LEFT_NO_DRAG
-    local contentWidth = CARD_WIDTH - contentLeft - QUEST_ACTION_WIDTH - 10
+    local cardWidth = GetCurrentCardWidth()
+    local contentWidth = cardWidth - contentLeft - 3
     local list = {}
     if type(TheFlowDB.ignoredCards) == "table" then
       for _, rec in pairs(TheFlowDB.ignoredCards) do
@@ -4935,8 +4956,8 @@ function Flow:RenderAllCards()
       ApplyCardVisualStyle(emptyBox, false, false)
       local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
       emptyBtn.actionBtn:Hide()
-      emptyBtn:SetWidth(CARD_WIDTH - 16)
-      emptyBtn.text:SetWidth(CARD_WIDTH - 20)
+      emptyBtn:SetWidth(cardWidth - 11)
+      emptyBtn.text:SetWidth(cardWidth - 15)
       emptyBtn.text:SetText(L.NO_IGNORED)
       local eh = math.max(30, emptyBtn.text:GetStringHeight() + 8)
       emptyBtn:SetHeight(eh)
@@ -4991,7 +5012,8 @@ function Flow:RenderAllCards()
   local hidePassiveSteps = (TheFlowDB.hideFutureSteps == true)
   local showDragBar = not hidePassiveSteps
   local contentLeft = showDragBar and CARD_CONTENT_LEFT_WITH_DRAG or CARD_CONTENT_LEFT_NO_DRAG
-  local contentWidth = CARD_WIDTH - contentLeft - QUEST_ACTION_WIDTH - 10
+  local cardWidth = GetCurrentCardWidth()
+  local contentWidth = cardWidth - contentLeft - 3
 
   local total = #self.currentCards
   if total == 0 then
