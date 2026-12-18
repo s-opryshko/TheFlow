@@ -5624,8 +5624,11 @@ local function GetBackpackFrame()
   return nil
 end
 
-local function ShowBankSnapshotAbove(frame)
+local function ShowBankSnapshotAbove(frame, resetPosition)
   EnsureBankSnapshotFrame()
+  if resetPosition then
+    bankSnapshotFrame.userMoved = false
+  end
   if not bankSnapshotFrame.userMoved then
     bankSnapshotFrame:ClearAllPoints()
     bankSnapshotFrame:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, 6)
@@ -5647,7 +5650,12 @@ local function EnsureInventoryFrameHooks()
   local function hook(frame)
     if not frame or hookedInventoryFrames[frame] or type(frame.HookScript) ~= "function" then return end
     hookedInventoryFrames[frame] = true
-    frame:HookScript("OnShow", RefreshBankSnapshotVisibility)
+    frame:HookScript("OnShow", function()
+      local backpackFrame = GetBackpackFrame()
+      if backpackFrame then
+        ShowBankSnapshotAbove(backpackFrame, true)
+      end
+    end)
     frame:HookScript("OnHide", function()
       if C_Timer and C_Timer.After then
         C_Timer.After(0, RefreshBankSnapshotVisibility)
