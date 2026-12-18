@@ -6,12 +6,13 @@ local ADDON_NAME, NS = ...
 
 local Flow = CreateFrame("Frame", "TheFlowFrame", UIParent, "BackdropTemplate")
 NS.Flow = Flow
+local characterLayoutInitialized = false
 
 local DEFAULTS = {
   point = "TOPLEFT",
   relPoint = "TOPLEFT",
-  x = 16,
-  y = -116,
+  x = 0,
+  y = 0,
   userMoved = false,
   shown = true,
   collapsed = false,
@@ -3456,42 +3457,59 @@ local OVERLAP_WATCH_EXCLUDE = {
   TheFlowFrame = true,
 }
 
-local function IsBlockingWindowShown()
+local function GetOverlappingBlockingWindows()
+  local overlapping, seen = {}, {}
+  local function addIfOverlapping(frame)
+    if frame and not seen[frame] then
+      seen[frame] = true
+      if FramesOverlap(Flow, frame) then
+        overlapping[frame] = true
+      end
+    end
+  end
+
   for _, name in ipairs(OVERLAP_WATCH_FRAMES) do
-    if not OVERLAP_WATCH_EXCLUDE[name] and SafeIsShown(_G[name]) then
-      return true
+    if not OVERLAP_WATCH_EXCLUDE[name] then
+      addIfOverlapping(_G[name])
     end
   end
   if type(_G.UIPanelWindows) == "table" then
     for name in pairs(_G.UIPanelWindows) do
-      if type(name) == "string" and not OVERLAP_WATCH_EXCLUDE[name] and SafeIsShown(_G[name]) then
-        return true
+      if type(name) == "string" and not OVERLAP_WATCH_EXCLUDE[name] then
+        addIfOverlapping(_G[name])
       end
     end
   end
-  return false
+  for frame in pairs(Flow.overlappingBlockers or {}) do
+    if SafeIsShown(frame) then
+      overlapping[frame] = true
+    end
+  end
+  Flow.overlappingBlockers = overlapping
+  return overlapping
 end
 
--- Auto-collapse happens once when a blocking window gets opened (and the window is moved to the
--- top-left corner). It is auto-expanded again as soon as no blocking window is open any more.
--- Manual collapse / expand (the header button) is never repositioned and never overridden.
+-- Overlapping Blizzard panels make Flow translucent and collapse it without changing its anchor.
 function Flow:CheckOverlapAndAutoCollapse()
   if not self:IsShown() or not TheFlowDB.shown then
+    self:SetAlpha(1)
+    self.blockerActive = false
     return
   end
 
-  if IsBlockingWindowShown() then
+  local blockingWindowOverlaps = next(GetOverlappingBlockingWindows()) ~= nil
+  if blockingWindowOverlaps then
+    self:SetAlpha(0.5)
+  else
+    self:SetAlpha(1)
+  end
+
+  if blockingWindowOverlaps then
     if not self.blockerActive then
       self.blockerActive = true
       if not TheFlowDB.collapsed then
         TheFlowDB.autoCollapsed = true
         TheFlowDB.collapsed = true
-        local point, relTo, relPoint, x, y = self:GetPoint(1)
-        if point then
-          self.autoMovedFrom = { point, relTo, relPoint, x, y }
-        end
-        self:ClearAllPoints()
-        self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
         self:ApplyCollapsedState()
       end
     end
@@ -3501,12 +3519,6 @@ function Flow:CheckOverlapAndAutoCollapse()
       TheFlowDB.autoCollapsed = false
       if TheFlowDB.collapsed then
         TheFlowDB.collapsed = false
-        local from = self.autoMovedFrom
-        self.autoMovedFrom = nil
-        if from then
-          self:ClearAllPoints()
-          self:SetPoint(from[1], from[2] or UIParent, from[3], from[4], from[5])
-        end
         self:ApplyCollapsedState()
       end
     end
@@ -3676,10 +3688,10 @@ end
 function Flow:ApplyDefaultAnchor()
   TheFlowDB.point = "TOPLEFT"
   TheFlowDB.relPoint = "TOPLEFT"
-  TheFlowDB.x = 16
-  TheFlowDB.y = -116
+  TheFlowDB.x = 0
+  TheFlowDB.y = 0
   self:ClearAllPoints()
-  self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+  self:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
 end
 
 function Flow:ClearMapHighlight()
@@ -4142,7 +4154,6 @@ function Flow:CreateUI()
     TheFlowDB.relPoint = "TOPLEFT"
     TheFlowDB.x = left
     TheFlowDB.y = yOff
-    Flow.autoMovedFrom = nil
     Flow:CheckOverlapAndAutoCollapse()
   end)
 
@@ -4209,7 +4220,6 @@ function Flow:CreateUI()
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
     Flow.autoCollapsedByOverlap = false
-    Flow.autoMovedFrom = nil
     TheFlowDB.autoCollapsed = false
     TheFlowDB.collapsed = not (TheFlowDB.collapsed and true or false)
     self:ApplyCollapsedState()
@@ -5805,6 +5815,15 @@ Flow:RegisterEvent("MERCHANT_SHOW")
 Flow:SetScript("OnEvent", function(self, event, bagID)
   if event == "PLAYER_ENTERING_WORLD" then
     self:InitDB()
+    if not characterLayoutInitialized then
+      characterLayoutInitialized = true
+      TheFlowDB.selectedZoneAreaID = 0
+      TheFlowDB.userMoved = false
+      TheFlowDB.point = "TOPLEFT"
+      TheFlowDB.relPoint = "TOPLEFT"
+      TheFlowDB.x = 0
+      TheFlowDB.y = 0
+    end
     self:CreateUI()
     EnsureInventoryFrameHooks()
     UpdateMinimapPosition()
