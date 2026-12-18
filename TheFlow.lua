@@ -2560,7 +2560,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     local relevantHere = false
     if status == "Available" then
-      relevantHere = hasStarterInZone or hasObjectiveInZone or hasFinisherInZone or isNoCoordZoneMatch
+      relevantHere = hasStarterInZone or isNoCoordZoneMatch
     elseif status == "InProgress" or status == "Failed" then
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
@@ -2575,6 +2575,14 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     if dist >= 999 then dist = 100 end
     return true, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords
+  end
+
+  local function IsQuestRelevantForTargetZone(q)
+    local status = GetQuestStatus(q, true)
+    if status == "ChainLocked" then
+      status = "Available"
+    end
+    return AnalyzeQuestForTargetZone(q, status)
   end
 
   local cacheKey = tostring(targetAreaID or 0) .. ":" .. tostring(targetUiMapID or 0)
@@ -2707,8 +2715,10 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
         if q and IsQuestEligible(q, true) then
           local status = GetQuestStatus(q, true)
           if status == "Available" then
-            local _, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
-            RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
+            local relevantHere, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
+            if relevantHere then
+              RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
+            end
           end
         end
       end
@@ -2743,6 +2753,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
 
       local function MakeStepEntry(sq, isPrereq, stepIdx, rootID)
+        if not IsQuestRelevantForTargetZone(sq) then return nil end
         local st = GetQuestStatus(sq, true)
         if not IsQuestActive(sq.id) and not ArePrerequisitesSatisfied(sq, true) then
           st = "ChainLocked"
@@ -2836,7 +2847,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             if not nq then break end
             if not IsQuestCompleted(nq.id) then
               local canAdd = (eligibleByID[nq.id] ~= nil) or IsQuestEligible(nq, true) or (not ArePrerequisitesSatisfied(nq, true))
-              if canAdd then
+              if canAdd and IsQuestRelevantForTargetZone(nq) then
                 chainSteps[#chainSteps + 1] = { quest = nq, step = (m.chainStep or 1) + steps }
               end
               local stepMobs = GetQuestMobSet(nq)
@@ -2882,9 +2893,11 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             if not entryToAdd then
               entryToAdd = MakeStepEntry(cs.quest, false, cs.step, m.chainRootID)
             end
-            entryToAdd.leadsToSharedMob = cs.leadsToSharedMob or m.leadsToSharedMob
-            addedQuestIDs[cqid] = true
-            expandedMembers[#expandedMembers + 1] = entryToAdd
+            if entryToAdd then
+              entryToAdd.leadsToSharedMob = cs.leadsToSharedMob or m.leadsToSharedMob
+              addedQuestIDs[cqid] = true
+              expandedMembers[#expandedMembers + 1] = entryToAdd
+            end
           end
         end
       end
