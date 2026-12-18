@@ -1472,11 +1472,11 @@ end
 
 local function IsQuestEligible(q, allowReturningPreQuests)
   local isActive = IsQuestActive(q.id)
+  local playerLevel = UnitLevel("player") or 1
   if not isActive then
     if IsQuestCompleted(q.id) then return false end
     if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then return false end
 
-    local playerLevel = UnitLevel("player") or 1
     if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
       local bitMask = CLASS_BITS[playerClass] or 0
       if bit.band(q.requiredClasses, bitMask) == 0 then return false end
