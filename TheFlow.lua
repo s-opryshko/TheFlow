@@ -2549,7 +2549,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     local relevantHere = false
     if status == "Available" then
-      relevantHere = hasStarterInZone or isNoCoordZoneMatch
+      relevantHere = hasStarterInZone or hasObjectiveInZone or isNoCoordZoneMatch
     elseif status == "InProgress" or status == "Failed" then
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
@@ -4112,11 +4112,11 @@ function Flow:CreateUI()
   end)
 
   local zoneLabel = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  zoneLabel:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 10, 7)
+  zoneLabel:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
   zoneLabel:SetText(L.ZONE_LABEL)
 
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("BOTTOMLEFT", zoneLabel, "BOTTOMRIGHT", 4, 0)
+  zoneDropdown:SetPoint("LEFT", zoneLabel, "RIGHT", 4, 0)
   UIDropDownMenu_SetWidth(zoneDropdown, 225)
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
@@ -4170,7 +4170,7 @@ function Flow:CreateUI()
   end)
 
   local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
-  collapseBtn:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -6, 6)
+  collapseBtn:SetPoint("TOPRIGHT", -6, -7)
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
     Flow.autoCollapsedByOverlap = false
@@ -4188,7 +4188,7 @@ function Flow:CreateUI()
   self.collapseBtn = collapseBtn
 
   local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
-  ignoredViewBtn:SetPoint("BOTTOMRIGHT", collapseBtn, "BOTTOMLEFT", -4, 0)
+  ignoredViewBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
   ignoredViewBtn:SetScript("OnClick", function()
     self.showingIgnoredView = not self.showingIgnoredView
     self:UpdateHeaderToggleButtons()
@@ -4203,7 +4203,7 @@ function Flow:CreateUI()
   self.ignoredViewBtn = ignoredViewBtn
 
   local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
-  futureStepsToggleBtn:SetPoint("BOTTOMRIGHT", ignoredViewBtn, "BOTTOMLEFT", -4, 0)
+  futureStepsToggleBtn:SetPoint("RIGHT", ignoredViewBtn, "LEFT", -4, 0)
   futureStepsToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideFutureSteps = not (TheFlowDB.hideFutureSteps and true or false)
     self:UpdateHeaderToggleButtons()
@@ -4218,7 +4218,7 @@ function Flow:CreateUI()
   self.futureStepsToggleBtn = futureStepsToggleBtn
 
   local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Book_09")
-  chainNextToggleBtn:SetPoint("BOTTOMRIGHT", futureStepsToggleBtn, "BOTTOMLEFT", -4, 0)
+  chainNextToggleBtn:SetPoint("RIGHT", futureStepsToggleBtn, "LEFT", -4, 0)
   chainNextToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideChainNext = not (TheFlowDB.hideChainNext and true or false)
     self:UpdateHeaderToggleButtons()
@@ -4231,7 +4231,7 @@ function Flow:CreateUI()
   end)
   chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.chainNextToggleBtn = chainNextToggleBtn
-  spinnerFrame:SetPoint("BOTTOMRIGHT", chainNextToggleBtn, "BOTTOMLEFT", -5, 0)
+  spinnerFrame:SetPoint("RIGHT", chainNextToggleBtn, "LEFT", -5, 0)
 
   self:UpdateHeaderToggleButtons()
 
@@ -4573,7 +4573,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   btn.hl:SetColorTexture(1, 0.82, 0, 0.10)
 
   btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  btn.text:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 2, 2)
+  btn.text:SetPoint("TOPLEFT", 2, -2)
   btn.text:SetJustifyH("LEFT")
   btn.text:SetSpacing(3)
 
@@ -4582,7 +4582,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
 
   local actionBtn = CreateFrame("Button", nil, btn)
   actionBtn:SetSize(18, 18)
-  actionBtn:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 2)
+  actionBtn:SetPoint("TOPRIGHT", 0, -2)
   actionBtn:RegisterForClicks("LeftButtonUp")
   local actionIcon = actionBtn:CreateTexture(nil, "ARTWORK")
   actionIcon:SetAllPoints()
@@ -5238,7 +5238,7 @@ local function InitSettings()
     cb:SetPoint("TOPLEFT", xPos, yPos)
     cb:SetChecked(TheFlowDB[key] ~= false)
     local txt = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    txt:SetPoint("BOTTOMLEFT", cb, "BOTTOMRIGHT", 4, 4)
+    txt:SetPoint("LEFT", cb, "RIGHT", 4, 0)
     txt:SetText(label)
     cb:SetScript("OnClick", function(self)
       TheFlowDB[key] = self:GetChecked() and true or false
