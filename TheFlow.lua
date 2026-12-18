@@ -2270,7 +2270,7 @@ local function SharesAnyKey(setA, setB)
 end
 
 function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneName, px, py, allIDs, isNearbyZone, hopDistance, zoneTierPriority)
-  local function AddItemSourceSpawns(itemID, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+  local function AddItemSourceSpawns(itemID, status, killMobs, mapCoords, dist, bestCoord)
     local found = false
     if type(itemID) ~= "number" or itemID <= 0 then
       return found, dist, bestCoord
@@ -2290,7 +2290,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             end
             if status == "InProgress" then
               CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
             end
           end
         end
@@ -2310,7 +2309,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             end
             if status == "InProgress" then
               CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
             end
           end
         end
@@ -2333,6 +2331,15 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     local hasObjectiveInZone = false
     local hasFinisherInZone = false
     local obj = q.objectives
+    local function HasSingleRequiredObjective(objectives)
+      return type(objectives) == "table"
+        and #objectives == 1
+        and type(objectives[1]) == "table"
+        and tonumber(objectives[1][3]) == 1
+    end
+    local showNpcArea2 = type(obj) == "table" and HasSingleRequiredObjective(obj[1])
+    local showObjectArea2 = type(obj) == "table" and HasSingleRequiredObjective(obj[2])
+    local showItemArea2 = type(obj) == "table" and HasSingleRequiredObjective(obj[3])
 
     if type(q.startedBy) == "table" then
       if type(q.startedBy[1]) == "table" then
@@ -2438,7 +2445,9 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
               end
               if status == "InProgress" then
                 CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+                if showNpcArea2 then
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+                end
               end
             end
           end
@@ -2457,7 +2466,9 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
               end
               if status == "InProgress" then
                 CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
+                if showObjectArea2 then
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
+                end
               end
             end
           end
@@ -2481,7 +2492,9 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
                   end
                   if status == "InProgress" then
                     CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+                    if showItemArea2 then
+                      CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords, 3)
+                    end
                   end
                 end
               end
@@ -2497,7 +2510,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
                   end
                   if status == "InProgress" then
                     CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
-                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, specificCoords)
                   end
                 end
               end
@@ -2511,14 +2523,14 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     if type(q.requiredSourceItems) == "table" then
       for _, itemEntry in ipairs(q.requiredSourceItems) do
         local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
-        local found, nd, nb = AddItemSourceSpawns(srcID, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+        local found, nd, nb = AddItemSourceSpawns(srcID, status, killMobs, mapCoords, dist, bestCoord)
         if found then hasObjectiveInZone = true end
         dist, bestCoord = nd, nb
       end
     end
 
     if type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
-      local found, nd, nb = AddItemSourceSpawns(q.sourceItemId, status, killMobs, mapCoords, specificCoords, dist, bestCoord)
+      local found, nd, nb = AddItemSourceSpawns(q.sourceItemId, status, killMobs, mapCoords, dist, bestCoord)
       if found then hasObjectiveInZone = true end
       dist, bestCoord = nd, nb
     end
@@ -2536,7 +2548,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
               end
               if status == "InProgress" then
                 CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords)
-                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, specificCoords)
               end
             end
           end
@@ -2553,7 +2564,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     elseif status == "InProgress" or status == "Failed" then
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
-      relevantHere = hasFinisherInZone or isNoCoordZoneMatch
+      relevantHere = hasFinisherInZone or hasObjectiveInZone or isNoCoordZoneMatch
     elseif status == "ChainLocked" then
       relevantHere = false
     end
@@ -2567,10 +2578,10 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   end
 
   local cacheKey = tostring(targetAreaID or 0) .. ":" .. tostring(targetUiMapID or 0)
-  local candidateIDs = zoneQuestCache[cacheKey]
+  local cachedCandidateIDs = zoneQuestCache[cacheKey]
 
-  if not candidateIDs or #candidateIDs == 0 then
-    candidateIDs = {}
+  if not cachedCandidateIDs or #cachedCandidateIDs == 0 then
+    cachedCandidateIDs = {}
     for _, questID in ipairs(allIDs) do
       local q = DB:GetQuest(questID)
       if q then
@@ -2583,12 +2594,24 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
           zoneMatch = okA or okB or okC
         end
         if zoneMatch then
-          candidateIDs[#candidateIDs + 1] = questID
+          cachedCandidateIDs[#cachedCandidateIDs + 1] = questID
         end
       end
     end
-    if #allIDs > 0 and #candidateIDs > 0 then
-      zoneQuestCache[cacheKey] = candidateIDs
+    if #allIDs > 0 and #cachedCandidateIDs > 0 then
+      zoneQuestCache[cacheKey] = cachedCandidateIDs
+    end
+  end
+
+  local candidateIDs, seenCandidateIDs = {}, {}
+  for _, questID in ipairs(cachedCandidateIDs) do
+    candidateIDs[#candidateIDs + 1] = questID
+    seenCandidateIDs[questID] = true
+  end
+  for questID in pairs(activeQuestMap) do
+    if not seenCandidateIDs[questID] then
+      candidateIDs[#candidateIDs + 1] = questID
+      seenCandidateIDs[questID] = true
     end
   end
 
@@ -3863,7 +3886,7 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
       tex:SetParent(mapSpecificOverlay)
       tex:ClearAllPoints()
       tex:SetPoint("CENTER", canvas, "TOPLEFT", sx, -sy)
-      tex:SetVertexColor(1.0, 0.0, 0.0, 1.0)
+      tex:SetVertexColor(1.0, 0.0, 0.0, 0.9)
       tex:Show()
     end
   end
