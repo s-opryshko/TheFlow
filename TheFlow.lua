@@ -19,18 +19,18 @@ local DEFAULTS = {
   hideFutureSteps = false,
   minimapAngle = 220,
   fontSize = 12,
-  showRegularQuests = true,
-  showEventQuests = true,
   selectedZoneAreaID = 0,
   hideChainNext = false,
-  showRepeatableQuests = true,
   showGreyQuests = true,
+  showGreenQuests = true,
   showOrangeQuests = true,
   showRedQuests = true,
   showEliteQuests = true,
   showPvpQuests = true,
+  showSeasonalQuests = true,
   showClassQuests = true,
   showProfessionQuests = true,
+  showOtherQuests = true,
   showOtherObjectives = true,
   showBlizzardTracker = true,
   disableBlizzardAreaHighlights = false,
@@ -93,8 +93,7 @@ local LOCALE_STRINGS = {
     NO_IGNORED = "|cff9ca3afNo ignored quests stored.|r",
     REFRESH_TIP = "Refresh",
     LOADING_DB = "Loading QuestieDB...",
-    ZONE_FMT = "Zone: |cff60a5fa%s|r",
-    NEARBY_FMT = "Zone clear — nearby: |cff34d399%s|r",
+    ZONE_LABEL = "Zone:",
     CLICK_MAP = "|cffffd100Click:|r Open World Map",
     SHIFT_DB = "|cff9ca3afShift-Click:|r Inspect raw QuestieDB record",
     DRAG_CARD = "|cff60a5faDrag left handle:|r Reorder card",
@@ -104,18 +103,18 @@ local LOCALE_STRINGS = {
     FUTURE_TIP = "Hide / Show Passive Steps",
     NO_QUESTS = "|cff9ca3afNo quests matched in this or nearby zones (Candidates: %d / DB total: %d).\nCheck Settings or click Refresh.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
-    OPT_REGULAR = "Show Regular Quests",
-    OPT_EVENT = "Show Event Quests",
     CURRENT_ZONE = "Current Zone",
     CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests (Далее:)",
-    OPT_REPEATABLE = "Show Repeatable Quests",
     OPT_GREY = "Show Grey Quests",
+    OPT_GREEN = "Show Green Quests",
     OPT_ORANGE = "Show Orange Quests",
     OPT_RED = "Show Red Quests",
     OPT_ELITE = "Show Elite / Group",
     OPT_PVP = "Show PvP Quests",
+    OPT_SEASONAL = "Show Seasonal Quests",
     OPT_CLASS = "Show Class Quests",
     OPT_PROFESSION = "Show Profession Quests",
+    OPT_OTHER = "Show Other Quests",
     OPT_FUTURE_OBJ = "Show Passive Card Objectives",
     OPT_BLIZZ_TRACKER = "Show Blizzard Quest Panel",
     OPT_DISABLE_BLIZZ_AREA = "Disable Blizzard Area Highlights",
@@ -154,8 +153,7 @@ local LOCALE_STRINGS = {
     NO_IGNORED = "|cff9ca3afНет скрытых заданий.|r",
     REFRESH_TIP = "Обновить",
     LOADING_DB = "Загрузка QuestieDB...",
-    ZONE_FMT = "Зона: |cff60a5fa%s|r",
-    NEARBY_FMT = "Зона пуста — ближайшие: |cff34d399%s|r",
+    ZONE_LABEL = "Зона:",
     CLICK_MAP = "|cffffd100Клик:|r Открыть карту",
     SHIFT_DB = "|cff9ca3afShift-клик:|r Запись QuestieDB",
     DRAG_CARD = "|cff60a5faПеретащить за левый блок:|r Изменить порядок",
@@ -165,18 +163,18 @@ local LOCALE_STRINGS = {
     FUTURE_TIP = "Скрыть / Показать пассивные шаги",
     NO_QUESTS = "|cff9ca3afЗадания не найдены в текущей или соседних зонах (Кандидаты: %d / Всего в БД: %d).\nПроверьте настройки или нажмите Обновить.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
-    OPT_REGULAR = "Обычные задания",
-    OPT_EVENT = "Событийные задания",
     CURRENT_ZONE = "Текущая зона",
     CHAIN_NEXT_TIP = "Показать / Скрыть задания далее по цепочке (Далее:)",
-    OPT_REPEATABLE = "Повторяемые задания",
     OPT_GREY = "Серые задания",
+    OPT_GREEN = "Зелёные задания",
     OPT_ORANGE = "Оранжевые задания",
     OPT_RED = "Красные задания",
     OPT_ELITE = "Элитные / Групповые",
     OPT_PVP = "PvP-задания",
+    OPT_SEASONAL = "Сезонные задания",
     OPT_CLASS = "Классовые задания",
     OPT_PROFESSION = "Профессиональные задания",
+    OPT_OTHER = "Другие задания",
     OPT_FUTURE_OBJ = "Цели пассивных карточек",
     OPT_BLIZZ_TRACKER = "Стандартный список заданий Blizzard",
     OPT_DISABLE_BLIZZ_AREA = "Отключить подсветку областей Blizzard",
@@ -337,6 +335,13 @@ local function IsQuestRed(questLevel)
   local pLevel = UnitLevel("player") or 1
   local diff = questLevel - pLevel
   return diff >= 5
+end
+
+local function IsQuestGreen(questLevel)
+  return questLevel and questLevel > 0
+    and not IsQuestGrey(questLevel)
+    and not IsQuestOrange(questLevel)
+    and not IsQuestRed(questLevel)
 end
 
 local EVENT_AND_SEASONAL_SORT_IDS = {
@@ -1292,20 +1297,6 @@ local function GetEffectiveRequiredLevel(q)
   return 1
 end
 
-local function IsQuestRepeatable(q)
-  if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 1) ~= 0 then
-    return true
-  end
-  if type(q.questFlags) == "number" and (bit.band(q.questFlags, 4096) ~= 0 or bit.band(q.questFlags, 32768) ~= 0) then
-    return true
-  end
-  local activeEntry = activeQuestMap[q.id]
-  if activeEntry and type(activeEntry.frequency) == "number" and activeEntry.frequency > 0 then
-    return true
-  end
-  return false
-end
-
 local ELITE_OR_GROUP_QUEST_TYPES = {
   [1] = true, [62] = true, [81] = true, [85] = true, [88] = true, [89] = true,
 }
@@ -1352,14 +1343,6 @@ local function IsQuestPvP(q)
   return false
 end
 
-local function IsQuestEvent(q)
-  if type(q.zoneOrSort) == "number" and not PROFESSION_QUEST_SORT_IDS[q.zoneOrSort]
-    and (EVENT_AND_SEASONAL_SORT_IDS[q.zoneOrSort] or q.zoneOrSort <= -364) then
-    return true
-  end
-  return false
-end
-
 local function IsQuestSeasonal(q)
   if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0 then return true end
   if type(q.zoneOrSort) == "number" and (q.zoneOrSort == -22 or q.zoneOrSort <= -364) then return true end
@@ -1390,28 +1373,27 @@ end
 
 local function MatchesQuestTypeSettings(q)
   local isPvp = IsQuestPvP(q)
-  local isRepeatable = IsQuestRepeatable(q)
   local isElite = IsQuestEliteOrGroup(q)
   local isGrey = IsQuestGrey(q.level)
+  local isGreen = IsQuestGreen(q.level)
   local isOrange = IsQuestOrange(q.level)
   local isRed = IsQuestRed(q.level)
   local isClass = IsQuestClassSpecific(q)
   local isProfession = IsQuestProfession(q)
-  local isEvent = IsQuestEvent(q)
   local isSeasonal = IsQuestSeasonal(q)
-  local isRegular = (not isEvent) and (not isSeasonal) and (not isPvp) and (not isRepeatable)
-    and (not isElite) and (not isGrey) and (not isOrange) and (not isRed) and (not isClass) and (not isProfession)
+  local isOther = not isGrey and not isGreen and not isOrange and not isRed
+    and not isElite and not isPvp and not isSeasonal and not isClass and not isProfession
 
-  if isEvent and TheFlowDB.showEventQuests == false then return false end
   if isPvp and TheFlowDB.showPvpQuests == false then return false end
-  if isRepeatable and TheFlowDB.showRepeatableQuests == false then return false end
   if isElite and TheFlowDB.showEliteQuests == false then return false end
   if isGrey and TheFlowDB.showGreyQuests == false then return false end
+  if isGreen and TheFlowDB.showGreenQuests == false then return false end
   if isOrange and TheFlowDB.showOrangeQuests == false then return false end
   if isRed and TheFlowDB.showRedQuests == false then return false end
+  if isSeasonal and TheFlowDB.showSeasonalQuests == false then return false end
   if isClass and TheFlowDB.showClassQuests == false then return false end
   if isProfession and TheFlowDB.showProfessionQuests == false then return false end
-  if isRegular and TheFlowDB.showRegularQuests == false then return false end
+  if isOther and TheFlowDB.showOtherQuests == false then return false end
   return true
 end
 
@@ -3324,8 +3306,6 @@ local CARD_CONTENT_LEFT_WITH_DRAG = DRAG_HANDLE_WIDTH + 6
 local CARD_CONTENT_LEFT_NO_DRAG = 8
 
 local L_LOADING_DB = L.LOADING_DB
-local L_ZONE_FMT = L.ZONE_FMT
-local L_NEARBY_FMT = L.NEARBY_FMT
 local L_CLICK_MAP = L.CLICK_MAP
 local L_SHIFT_DB = L.SHIFT_DB
 local L_DRAG_CARD = L.DRAG_CARD
@@ -4100,9 +4080,13 @@ function Flow:CreateUI()
     Flow:CheckOverlapAndAutoCollapse()
   end)
 
+  local zoneLabel = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  zoneLabel:SetPoint("TOPLEFT", 10, -14)
+  zoneLabel:SetText(L.ZONE_LABEL)
+
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("TOPLEFT", -15, -4)
-  UIDropDownMenu_SetWidth(zoneDropdown, 285)
+  zoneDropdown:SetPoint("TOPLEFT", 34, -4)
+  UIDropDownMenu_SetWidth(zoneDropdown, 255)
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
   UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
@@ -5022,7 +5006,7 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
   EnsureMapHooks()
   EnsureOverlapHooks()
 
-  local ok, cards, zoneName, dbCount, candCount, isNearbyFallback = pcall(function() return self:BuildQuestCards() end)
+  local ok, cards, zoneName, dbCount, candCount = pcall(function() return self:BuildQuestCards() end)
   if not ok then
     UIDropDownMenu_SetText(self.zoneDropdown, "|cffff4444Error:|r " .. tostring(cards))
     return
@@ -5032,10 +5016,13 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
   self.lastDbCount = dbCount
   self.lastCandCount = candCount
 
-  if isNearbyFallback then
-    UIDropDownMenu_SetText(self.zoneDropdown, string.format(L_NEARBY_FMT, zoneName))
+  local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
+  if selectedAreaID and selectedAreaID > 0 then
+    UIDropDownMenu_SetText(self.zoneDropdown, DB:GetZoneDisplayName(selectedAreaID))
   else
-    UIDropDownMenu_SetText(self.zoneDropdown, string.format(L_ZONE_FMT, zoneName))
+    local playerMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local currentZone = DB:ResolveZoneHierarchy(playerMapID).displayZoneName
+    UIDropDownMenu_SetText(self.zoneDropdown, currentZone or zoneName)
   end
   self:ApplyCollapsedState()
   self:ApplyBlizzardTrackerVisibility()
@@ -5248,15 +5235,15 @@ local function InitSettings()
   qtHeader:SetText("|cffffd100" .. L.OPT_GROUP_QUEST_TYPES .. "|r")
 
   MakeCheck(questTypesBox, L.OPT_GREY, "showGreyQuests", 6, -24)
-  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 6, -50)
-  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 6, -76)
-  MakeCheck(questTypesBox, L.OPT_REGULAR, "showRegularQuests", 6, -102)
-  MakeCheck(questTypesBox, L.OPT_EVENT, "showEventQuests", 6, -128)
-  MakeCheck(questTypesBox, L.OPT_REPEATABLE, "showRepeatableQuests", 6, -154)
-  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -180)
-  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -206)
-  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -232)
-  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -258)
+  MakeCheck(questTypesBox, L.OPT_GREEN, "showGreenQuests", 6, -50)
+  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 6, -76)
+  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 6, -102)
+  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -128)
+  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -154)
+  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 6, -180)
+  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -206)
+  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -232)
+  MakeCheck(questTypesBox, L.OPT_OTHER, "showOtherQuests", 6, -258)
 
   MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -358, function()
     Flow:ApplyBlizzardTrackerVisibility()
@@ -5308,7 +5295,7 @@ overlay:SetPoint("TOPLEFT")
 
 local icon = minimapBtn:CreateTexture(nil, "BACKGROUND")
 icon:SetSize(20, 20)
-icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
 icon:SetPoint("CENTER", 0, 1)
 
 local hl = minimapBtn:CreateTexture(nil, "HIGHLIGHT")
