@@ -38,6 +38,7 @@ local DEFAULTS = {
   inactiveCards = {},
   customCardOrder = {},
   ignoredCards = {},
+  bankSnapshots = {},
 }
 
 function Flow:InitDB()
@@ -55,6 +56,9 @@ function Flow:InitDB()
   end
   if type(TheFlowDB.ignoredCards) ~= "table" then
     TheFlowDB.ignoredCards = {}
+  end
+  if type(TheFlowDB.bankSnapshots) ~= "table" then
+    TheFlowDB.bankSnapshots = {}
   end
   -- Expand the quest list window by default on world entry
   TheFlowDB.collapsed = false
@@ -122,6 +126,9 @@ local LOCALE_STRINGS = {
     OPT_GROUP_QUEST_TYPES = "Quest Types",
     AUTO_SELL_MSG = "|cffffd100[The Flow]|r Sold %d junk item(s) for %s.",
     OPT_NOTE = "Right-click a card to toggle passive. Drag the left grip handle on a card to reorder.",
+    BANK_ITEMS = "Bank items",
+    BANK_NOT_SCANNED = "Visit a bank to save this character's bank items.",
+    BANK_SAVED_AT = "Last scanned: %s",
     MINIMAP_LCLICK = "Left-Click: Settings",
     MINIMAP_RCLICK = "Right-Click: Toggle Window",
     DB_NOT_FOUND = "|cffffd100[The Flow]|r Quest ID %d not found in QuestieDB.",
@@ -182,6 +189,9 @@ local LOCALE_STRINGS = {
     OPT_GROUP_QUEST_TYPES = "Типы заданий",
     AUTO_SELL_MSG = "|cffffd100[The Flow]|r Продано %d ед. хлама за %s.",
     OPT_NOTE = "ПКМ по карточке — переключить активность. Перетащите за левый край для сортировки.",
+    BANK_ITEMS = "Предметы в банке",
+    BANK_NOT_SCANNED = "Посетите банк, чтобы сохранить его содержимое.",
+    BANK_SAVED_AT = "Последнее сканирование: %s",
     MINIMAP_LCLICK = "ЛКМ: Настройки",
     MINIMAP_RCLICK = "ПКМ: Показать / Скрыть окно",
     DB_NOT_FOUND = "|cffffd100[The Flow]|r Задание ID %d не найдено в QuestieDB.",
@@ -380,6 +390,7 @@ local itemNameCache = {}
 local itemDropNpcsCache = {}
 local itemDropObjsCache = {}
 local allQuestIDsCache = nil
+local questIDsByStarterNpcCache = nil
 
 local function HasAnyData(tbl)
   return type(tbl) == "table" and next(tbl) ~= nil
@@ -829,6 +840,25 @@ function DB:GetAllQuestIDs()
     allQuestIDsCache = ids
   end
   return ids
+end
+
+function DB:GetQuestIDsByStarterNpc()
+  if questIDsByStarterNpcCache then return questIDsByStarterNpcCache end
+  local questIDs = self:GetAllQuestIDs()
+  if #questIDs == 0 then return {} end
+
+  local questIDsByNpc = {}
+  for _, questID in ipairs(questIDs) do
+    local q = self:GetQuest(questID)
+    if q and type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" then
+      for _, npcID in ipairs(q.startedBy[1]) do
+        questIDsByNpc[npcID] = questIDsByNpc[npcID] or {}
+        questIDsByNpc[npcID][#questIDsByNpc[npcID] + 1] = questID
+      end
+    end
+  end
+  questIDsByStarterNpcCache = questIDsByNpc
+  return questIDsByNpc
 end
 
 function DB:IsQuestFlaggedUnavailableOrSeasonal(questID, q)
@@ -2638,23 +2668,24 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   end
 
   if next(finisherNpcToReturnQuests) ~= nil then
-    for _, questID in ipairs(candidateIDs) do
+    local questsByStarterNpc = DB:GetQuestIDsByStarterNpc()
+    local relatedQuestIDs, seenRelatedQuestIDs = {}, {}
+    for npcID in pairs(finisherNpcToReturnQuests) do
+      for _, questID in ipairs(questsByStarterNpc[npcID] or {}) do
+        if not seenRelatedQuestIDs[questID] then
+          seenRelatedQuestIDs[questID] = true
+          relatedQuestIDs[#relatedQuestIDs + 1] = questID
+        end
+      end
+    end
+    for _, questID in ipairs(relatedQuestIDs) do
       if not eligibleByID[questID] then
         local q = DB:GetQuest(questID)
-        if q and type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" then
-          local matchesTurnInNpc = false
-          for _, npcID in ipairs(q.startedBy[1]) do
-            if finisherNpcToReturnQuests[npcID] then
-              matchesTurnInNpc = true
-              break
-            end
-          end
-          if matchesTurnInNpc and IsQuestEligible(q, true) then
-            local status = GetQuestStatus(q, true)
-            if status == "Available" then
-              local _, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
-              RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
-            end
+        if q and IsQuestEligible(q, true) then
+          local status = GetQuestStatus(q, true)
+          if status == "Available" then
+            local _, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords = AnalyzeQuestForTargetZone(q, status)
+            RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord, specificCoords)
           end
         end
       end
@@ -4081,12 +4112,12 @@ function Flow:CreateUI()
   end)
 
   local zoneLabel = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  zoneLabel:SetPoint("TOPLEFT", 10, -14)
+  zoneLabel:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
   zoneLabel:SetText(L.ZONE_LABEL)
 
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("TOPLEFT", 34, -4)
-  UIDropDownMenu_SetWidth(zoneDropdown, 255)
+  zoneDropdown:SetPoint("LEFT", zoneLabel, "RIGHT", 4, 0)
+  UIDropDownMenu_SetWidth(zoneDropdown, 225)
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
   UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
@@ -4276,10 +4307,7 @@ function Flow:UpdateScrollbarVisibility(contentHeight)
   end
 end
 
-local function GetBlizzardQuestColorHex(questLevel, isPassiveStep)
-  if isPassiveStep then
-    return "|cff7a828e"
-  end
+local function GetBlizzardQuestColorHex(questLevel)
   if type(GetQuestDifficultyColor) == "function" and questLevel and questLevel > 0 then
     local c = GetQuestDifficultyColor(questLevel)
     if c and c.r and c.g and c.b then
@@ -4726,7 +4754,7 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
 
   local lines = {}
   local isNotTaken = (q.status == "Available" or q.status == "ChainLocked")
-  local titleColor = isNotTaken and "|cff7a828e" or GetBlizzardQuestColorHex(q.level, isPassiveCard)
+  local titleColor = GetBlizzardQuestColorHex(q.level)
 
   local statusPrefix = ""
   if q.status == "Failed" then
@@ -4747,7 +4775,13 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
     chainSuffix = string.format(" (%d)", q.chainStep or 1)
   end
 
-  lines[#lines + 1] = string.format("%s%s[%d] %s%s|r%s", statusPrefix, titleColor, q.level or 0, q.name or "", chainSuffix, zoneBadge)
+  local statusIcon = ""
+  if q.status == "Available" or q.status == "ChainLocked" then
+    statusIcon = "|TInterface\\GossipFrame\\AvailableQuestIcon:14:14|t "
+  elseif q.status == "TurnIn" then
+    statusIcon = "|TInterface\\GossipFrame\\ActiveQuestIcon:14:14|t "
+  end
+  lines[#lines + 1] = string.format("%s%s%s[%d] %s%s|r%s", statusPrefix, statusIcon, titleColor, q.level or 0, q.name or "", chainSuffix, zoneBadge)
 
   if not isPassiveCard and not isNotTaken and q.status ~= "TurnIn" then
     local objList = q.objectives or {}
@@ -5231,31 +5265,31 @@ local function InitSettings()
     questTypesBox:SetBackdropBorderColor(0.45, 0.50, 0.58, 0.85)
   end
   local qtHeader = questTypesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  qtHeader:SetPoint("TOPLEFT", 10, -8)
+  qtHeader:SetPoint("TOPLEFT", 0, -8)
   qtHeader:SetText("|cffffd100" .. L.OPT_GROUP_QUEST_TYPES .. "|r")
 
-  MakeCheck(questTypesBox, L.OPT_GREY, "showGreyQuests", 6, -24)
-  MakeCheck(questTypesBox, L.OPT_GREEN, "showGreenQuests", 6, -50)
-  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 6, -76)
-  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 6, -102)
-  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 6, -128)
-  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 6, -154)
-  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 6, -180)
-  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 6, -206)
-  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 6, -232)
-  MakeCheck(questTypesBox, L.OPT_OTHER, "showOtherQuests", 6, -258)
+  MakeCheck(questTypesBox, L.OPT_GREY, "showGreyQuests", 0, -24)
+  MakeCheck(questTypesBox, L.OPT_GREEN, "showGreenQuests", 0, -50)
+  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 0, -76)
+  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 0, -102)
+  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 0, -128)
+  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 0, -154)
+  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 0, -180)
+  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 0, -206)
+  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 0, -232)
+  MakeCheck(questTypesBox, L.OPT_OTHER, "showOtherQuests", 0, -258)
 
-  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -358, function()
+  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -344, function()
     Flow:ApplyBlizzardTrackerVisibility()
   end)
-  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -384, function()
+  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -372, function()
     Flow:ApplyBlizzardAreaHighlightSetting()
   end)
-  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -410, function() end)
+  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -400, function() end)
 
   local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
   refreshBtn:SetSize(220, 22)
-  refreshBtn:SetPoint("TOPLEFT", 24, -444)
+  refreshBtn:SetPoint("TOPLEFT", 12, -432)
   refreshBtn:SetText(L.REFRESH_TIP)
   refreshBtn:SetScript("OnClick", function()
     TheFlowDB.customCardOrder = {}
@@ -5266,7 +5300,7 @@ local function InitSettings()
   Flow.refreshBtn = refreshBtn
 
   local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  note:SetPoint("TOPLEFT", 14, -480)
+  note:SetPoint("TOPLEFT", 12, -468)
   note:SetWidth(240)
   note:SetJustifyH("LEFT")
   note:SetText(L.OPT_NOTE)
@@ -5359,11 +5393,230 @@ SlashCmdList["THEFLOW"] = function()
   end
 end
 
+local bankSnapshotFrame
+local bankSnapshotItems = {}
+local inventoryHookCheckTimer = 0
+local bankIsOpen = false
+local hookedInventoryFrames = setmetatable({}, { __mode = "k" })
+
+local function GetCharacterBankSnapshot()
+  local snapshots = TheFlowDB.bankSnapshots
+  return type(snapshots) == "table" and snapshots[GetCurrentCharacterKey()] or nil
+end
+
+local function GetContainerItemSnapshot(bag, slot)
+  if C_Container and C_Container.GetContainerItemInfo then
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if not info then return nil end
+    return {
+      link = info.hyperlink or (C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)),
+      icon = info.iconFileID,
+      count = info.stackCount or 1,
+    }
+  end
+  if GetContainerItemInfo then
+    local icon, count, _, _, _, _, link = GetContainerItemInfo(bag, slot)
+    if link then
+      return { link = link, icon = icon, count = count or 1 }
+    end
+  end
+  return nil
+end
+
+local function CaptureCharacterBankSnapshot()
+  local items = {}
+  local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  if not getNumSlots then return end
+
+  local bankContainer = BANK_CONTAINER or -1
+  local firstBankBag = BANK_BAG_1 or 5
+  local bankBagCount = NUM_BANKBAGSLOTS or 7
+  for bagIndex = 0, bankBagCount do
+    local bag = (bagIndex == 0) and bankContainer or (firstBankBag + bagIndex - 1)
+    local slotCount = getNumSlots(bag) or 0
+    for slot = 1, slotCount do
+      local item = GetContainerItemSnapshot(bag, slot)
+      if item then
+        item.bag = bag
+        item.slot = slot
+        items[#items + 1] = item
+      end
+    end
+  end
+
+  TheFlowDB.bankSnapshots = TheFlowDB.bankSnapshots or {}
+  TheFlowDB.bankSnapshots[GetCurrentCharacterKey()] = {
+    updatedAt = time and time() or 0,
+    items = items,
+  }
+  if bankSnapshotFrame and bankSnapshotFrame:IsShown() then
+    Flow:RefreshBankSnapshot()
+  end
+end
+
+function Flow:RefreshBankSnapshot()
+  if not bankSnapshotFrame then return end
+  local snapshot = GetCharacterBankSnapshot()
+  local items = snapshot and snapshot.items or {}
+  local infoText = snapshot and snapshot.updatedAt and snapshot.updatedAt > 0
+    and string.format(L.BANK_SAVED_AT, date("%Y-%m-%d %H:%M", snapshot.updatedAt))
+    or L.BANK_NOT_SCANNED
+  bankSnapshotFrame.title:SetText(L.BANK_ITEMS)
+  bankSnapshotFrame.info:SetText(infoText)
+
+  for _, itemButton in ipairs(bankSnapshotItems) do
+    itemButton:Hide()
+  end
+  if #items == 0 then
+    bankSnapshotFrame.empty:Show()
+  else
+    bankSnapshotFrame.empty:Hide()
+  end
+
+  local columns = 7
+  for index, item in ipairs(items) do
+    local itemButton = bankSnapshotItems[index]
+    if not itemButton then
+      itemButton = CreateFrame("Button", nil, bankSnapshotFrame.content)
+      itemButton:SetSize(36, 36)
+      itemButton.icon = itemButton:CreateTexture(nil, "ARTWORK")
+      itemButton.icon:SetAllPoints()
+      itemButton.count = itemButton:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+      itemButton.count:SetPoint("BOTTOMRIGHT", -1, 1)
+      local highlight = itemButton:CreateTexture(nil, "HIGHLIGHT")
+      highlight:SetAllPoints()
+      highlight:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
+      highlight:SetBlendMode("ADD")
+      itemButton:SetScript("OnEnter", function(button)
+        if button.itemLink then
+          GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+          GameTooltip:SetHyperlink(button.itemLink)
+          GameTooltip:Show()
+        end
+      end)
+      itemButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      bankSnapshotItems[index] = itemButton
+    end
+    itemButton.itemLink = item.link
+    itemButton.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    itemButton.count:SetText((item.count or 1) > 1 and tostring(item.count) or "")
+    local column = (index - 1) % columns
+    local row = math.floor((index - 1) / columns)
+    itemButton:ClearAllPoints()
+    itemButton:SetPoint("TOPLEFT", 6 + column * 40, -4 - row * 40)
+    itemButton:Show()
+  end
+  local rows = math.ceil(#items / columns)
+  bankSnapshotFrame.content:SetHeight(math.max(40, rows * 40 + 4))
+  bankSnapshotFrame.scroll:SetVerticalScroll(0)
+end
+
+local function EnsureBankSnapshotFrame()
+  if bankSnapshotFrame then return end
+  local frame = CreateFrame("Frame", "TheFlowBankSnapshotFrame", UIParent, "BackdropTemplate")
+  frame:SetSize(330, 220)
+  frame:SetFrameStrata("DIALOG")
+  frame:SetFrameLevel(100)
+  frame:SetClampedToScreen(true)
+  frame:EnableMouse(true)
+  if frame.SetBackdrop then
+    frame:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+    frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+  end
+
+  frame.title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  frame.title:SetPoint("TOPLEFT", 10, -8)
+  frame.info = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  frame.info:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -4)
+  frame.empty = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  frame.empty:SetPoint("CENTER", 0, -12)
+  frame.empty:SetText(L.BANK_NOT_SCANNED)
+  frame.empty:Hide()
+
+  frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+  frame.scroll:SetPoint("TOPLEFT", 8, -38)
+  frame.scroll:SetPoint("BOTTOMRIGHT", -28, 8)
+  local content = CreateFrame("Frame", nil, frame.scroll)
+  content:SetSize(286, 40)
+  frame.scroll:SetScrollChild(content)
+  frame.content = content
+  bankSnapshotFrame = frame
+  Flow:RefreshBankSnapshot()
+  frame:Hide()
+end
+
+local function IsInventoryFrame(frameName)
+  if frameName == "ContainerFrameCombinedBags" and SafeIsShown(_G[frameName]) then
+    return _G[frameName]
+  end
+  for index = 1, (NUM_CONTAINER_FRAMES or 13) do
+    local frame = _G["ContainerFrame" .. index]
+    if SafeIsShown(frame) then
+      return frame
+    end
+  end
+  return nil
+end
+
+local function ShowBankSnapshotAbove(frame)
+  EnsureBankSnapshotFrame()
+  bankSnapshotFrame:ClearAllPoints()
+  bankSnapshotFrame:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, 6)
+  Flow:RefreshBankSnapshot()
+  bankSnapshotFrame:Show()
+end
+
+local function RefreshBankSnapshotVisibility()
+  local inventoryFrame = IsInventoryFrame("ContainerFrameCombinedBags")
+  if inventoryFrame then
+    ShowBankSnapshotAbove(inventoryFrame)
+  elseif bankSnapshotFrame then
+    bankSnapshotFrame:Hide()
+  end
+end
+
+local function EnsureInventoryFrameHooks()
+  local function hook(frame)
+    if not frame or hookedInventoryFrames[frame] or type(frame.HookScript) ~= "function" then return end
+    hookedInventoryFrames[frame] = true
+    frame:HookScript("OnShow", function(shownFrame) ShowBankSnapshotAbove(shownFrame) end)
+    frame:HookScript("OnHide", function()
+      if C_Timer and C_Timer.After then
+        C_Timer.After(0, RefreshBankSnapshotVisibility)
+      else
+        RefreshBankSnapshotVisibility()
+      end
+    end)
+  end
+  hook(_G.ContainerFrameCombinedBags)
+  for index = 1, (NUM_CONTAINER_FRAMES or 13) do
+    hook(_G["ContainerFrame" .. index])
+  end
+end
+
 local RECALC_INTERVAL = 4.0
 local INITIAL_SPIN_DURATION = 1.5
 local initLoadTimer = 0
 local recalcTimer = 0
 local overlapCheckTimer = 0
+local function ScheduleBankSnapshotCapture()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.2, function()
+      if bankIsOpen then
+        CaptureCharacterBankSnapshot()
+      end
+    end)
+  else
+    CaptureCharacterBankSnapshot()
+  end
+end
+
 local initialLoadDone = false
 local pendingEventRefresh = false
 local eventThrottleTimer = 0
@@ -5378,6 +5631,12 @@ function Flow:StartInitialLoadSpin()
 end
 
 Flow:SetScript("OnUpdate", function(self, elapsed)
+  inventoryHookCheckTimer = inventoryHookCheckTimer + elapsed
+  if inventoryHookCheckTimer >= 1 then
+    inventoryHookCheckTimer = 0
+    EnsureInventoryFrameHooks()
+  end
+
   overlapCheckTimer = overlapCheckTimer + elapsed
   if overlapCheckTimer >= 0.20 then
     overlapCheckTimer = 0
@@ -5422,6 +5681,11 @@ Flow:RegisterEvent("PLAYER_ENTERING_WORLD")
 Flow:RegisterEvent("QUEST_LOG_UPDATE")
 Flow:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 Flow:RegisterEvent("ZONE_CHANGED")
+Flow:RegisterEvent("BANKFRAME_OPENED")
+Flow:RegisterEvent("BANKFRAME_CLOSED")
+Flow:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
+Flow:RegisterEvent("BAG_UPDATE")
+Flow:RegisterEvent("BAG_UPDATE_DELAYED")
 local function SellAllJunkItems()
   if not TheFlowDB or TheFlowDB.autoSellJunk == false then return end
   local soldCount = 0
@@ -5471,10 +5735,11 @@ end
 
 Flow:RegisterEvent("ZONE_CHANGED_INDOORS")
 Flow:RegisterEvent("MERCHANT_SHOW")
-Flow:SetScript("OnEvent", function(self, event)
+Flow:SetScript("OnEvent", function(self, event, bagID)
   if event == "PLAYER_ENTERING_WORLD" then
     self:InitDB()
     self:CreateUI()
+    EnsureInventoryFrameHooks()
     UpdateMinimapPosition()
     if TheFlowDB.shown then
       self:Show()
@@ -5486,6 +5751,21 @@ Flow:SetScript("OnEvent", function(self, event)
     self:StartInitialLoadSpin()
   elseif event == "MERCHANT_SHOW" then
     SellAllJunkItems()
+  elseif event == "BANKFRAME_OPENED" then
+    bankIsOpen = true
+    ScheduleBankSnapshotCapture()
+  elseif event == "BANKFRAME_CLOSED" then
+    bankIsOpen = false
+  elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "BAG_UPDATE_DELAYED" then
+    if bankIsOpen then
+      ScheduleBankSnapshotCapture()
+    end
+  elseif event == "BAG_UPDATE" then
+    local firstBankBag = BANK_BAG_1 or 5
+    local lastBankBag = firstBankBag + (NUM_BANKBAGSLOTS or 7) - 1
+    if bankIsOpen and (bagID == (BANK_CONTAINER or -1) or (bagID and bagID >= firstBankBag and bagID <= lastBankBag)) then
+      ScheduleBankSnapshotCapture()
+    end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
     if self:IsShown() then
       pendingEventRefresh = true
