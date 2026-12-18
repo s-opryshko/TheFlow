@@ -2560,7 +2560,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     local relevantHere = false
     if status == "Available" then
-      relevantHere = hasStarterInZone or hasObjectiveInZone or isNoCoordZoneMatch
+      relevantHere = hasStarterInZone or hasObjectiveInZone or hasFinisherInZone or isNoCoordZoneMatch
     elseif status == "InProgress" or status == "Failed" then
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
