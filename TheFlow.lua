@@ -94,7 +94,8 @@ local LOCALE_STRINGS = {
     IGNORED_BY_FMT = "Ignored by: |cff60a5fa%s|r",
     IGNORE_TIP = "Ignore quest (account-wide)",
     UNIGNORE_TIP = "Restore quest to active list",
-    IGNORED_VIEW_TIP = "View / Hide Ignored Quests",
+    IGNORED_SHOW_TIP = "Show ignored quests",
+    IGNORED_HIDE_TIP = "Hide ignored quests",
     NO_IGNORED = "|cff9ca3afNo ignored quests stored.|r",
     REFRESH_TIP = "Refresh",
     LOADING_DB = "Loading QuestieDB...",
@@ -104,13 +105,15 @@ local LOCALE_STRINGS = {
     DRAG_CARD = "|cff60a5faDrag left handle:|r Reorder card",
     RCLICK_INAC = "|cfff87171Right-Click:|r Move to passive",
     RCLICK_ACT = "|cff34d399Right-Click:|r Return to active",
-    COLLAPSE_TIP = "Collapse / Expand",
+    COLLAPSE_TIP = "Collapse",
+    EXPAND_TIP = "Expand",
     FUTURE_SHOW_ALL = "Show all quests",
     FUTURE_NEARBY_ONLY = "Show only quests near me",
     NO_QUESTS = "|cff9ca3afNo quests matched in this or nearby zones (Candidates: %d / DB total: %d).\nCheck Settings or click Refresh.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     CURRENT_ZONE = "Current Zone",
-    CHAIN_NEXT_TIP = "Show / Hide Next in Chain Quests",
+    CHAIN_SHOW_TIP = "Show next quests in chain",
+    CHAIN_HIDE_TIP = "Hide next quests in chain",
     OPT_GREY = "Show Grey Quests",
     OPT_GREEN = "Show Green Quests",
     OPT_ORANGE = "Show Orange Quests",
@@ -158,7 +161,8 @@ local LOCALE_STRINGS = {
     IGNORED_BY_FMT = "Скрыл: |cff60a5fa%s|r",
     IGNORE_TIP = "Скрыть задание (для всех персонажей)",
     UNIGNORE_TIP = "Вернуть задание в список",
-    IGNORED_VIEW_TIP = "Показать / Скрыть игнорируемые задания",
+    IGNORED_SHOW_TIP = "Показать скрытые квесты",
+    IGNORED_HIDE_TIP = "Скрыть скрытые квесты",
     NO_IGNORED = "|cff9ca3afНет скрытых заданий.|r",
     REFRESH_TIP = "Обновить",
     LOADING_DB = "Загрузка QuestieDB...",
@@ -168,13 +172,15 @@ local LOCALE_STRINGS = {
     DRAG_CARD = "|cff60a5faПеретащить за левый блок:|r Изменить порядок",
     RCLICK_INAC = "|cfff87171ПКМ:|r В пассивные",
     RCLICK_ACT = "|cff34d399ПКМ:|r Вернуть в активные",
-    COLLAPSE_TIP = "Свернуть / Развернуть",
+    COLLAPSE_TIP = "Свернуть",
+    EXPAND_TIP = "Развернуть",
     FUTURE_SHOW_ALL = "Показать все",
     FUTURE_NEARBY_ONLY = "Показать только квесты возле меня",
     NO_QUESTS = "|cff9ca3afЗадания не найдены в текущей или соседних зонах (Кандидаты: %d / Всего в БД: %d).\nПроверьте настройки или нажмите Обновить.|r",
     SETTINGS_TITLE = "|cffffd100The Flow - %s|r",
     CURRENT_ZONE = "Текущая зона",
-    CHAIN_NEXT_TIP = "Показать / Скрыть следующие задания в цепочке",
+    CHAIN_SHOW_TIP = "Показать следующие квесты в цепочке",
+    CHAIN_HIDE_TIP = "Скрыть следующие квесты в цепочке",
     OPT_GREY = "Серые задания",
     OPT_GREEN = "Зелёные задания",
     OPT_ORANGE = "Оранжевые задания",
@@ -3367,8 +3373,7 @@ local DRAG_HANDLE_WIDTH = 28
 local QUEST_ACTION_WIDTH = 24
 local CARD_WIDTH = 442
 local SCROLLBAR_RESERVE = 24
-local WINDOW_WIDTH_NO_SCROLL = CARD_WIDTH + 22
-local WINDOW_WIDTH_WITH_SCROLL = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
+local WINDOW_WIDTH = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
 local CARD_CONTENT_LEFT_WITH_DRAG = DRAG_HANDLE_WIDTH + 6
 local CARD_CONTENT_LEFT_NO_DRAG = 8
 
@@ -3965,6 +3970,18 @@ local function CreateHeaderIconButton(parent, size, iconTexture)
   return btn
 end
 
+local function ShowHeaderButtonTooltip(button, text)
+  GameTooltip:SetOwner(button, "ANCHOR_TOP")
+  GameTooltip:SetText(text)
+  GameTooltip:Show()
+end
+
+local function UpdateHeaderButtonTooltip(button, text)
+  if button and button.IsMouseOver and button:IsMouseOver() then
+    ShowHeaderButtonTooltip(button, text)
+  end
+end
+
 function Flow:UpdateHeaderToggleButtons()
   if self.futureStepsToggleBtn then
     local hideFuture = TheFlowDB.hideFutureSteps and true or false
@@ -3972,6 +3989,7 @@ function Flow:UpdateHeaderToggleButtons()
       local tint = hideFuture and 0.45 or 1.0
       self.futureStepsToggleBtn.icon:SetVertexColor(tint, tint, tint, 1)
     end
+    UpdateHeaderButtonTooltip(self.futureStepsToggleBtn, hideFuture and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
   end
   if self.chainNextToggleBtn then
     local hideChain = TheFlowDB.hideChainNext and true or false
@@ -3979,10 +3997,13 @@ function Flow:UpdateHeaderToggleButtons()
       local tint = hideChain and 0.45 or 1.0
       self.chainNextToggleBtn.icon:SetVertexColor(tint, tint, tint, 1)
     end
+    UpdateHeaderButtonTooltip(self.chainNextToggleBtn, hideChain and L.CHAIN_SHOW_TIP or L.CHAIN_HIDE_TIP)
   end
   if self.collapseBtn then
-    self.collapseBtn.icon:SetTexture(TheFlowDB.collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+    local collapsed = TheFlowDB.collapsed and true or false
+    self.collapseBtn.icon:SetTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
     self.collapseBtn.icon:SetTexCoord(0, 1, 0, 1)
+    UpdateHeaderButtonTooltip(self.collapseBtn, collapsed and L.EXPAND_TIP or L.COLLAPSE_TIP)
   end
   if self.ignoredViewBtn then
     if self.ignoredViewBtn.SetBackdropBorderColor then
@@ -3992,6 +4013,7 @@ function Flow:UpdateHeaderToggleButtons()
         self.ignoredViewBtn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
       end
     end
+    UpdateHeaderButtonTooltip(self.ignoredViewBtn, self.showingIgnoredView and L.IGNORED_HIDE_TIP or L.IGNORED_SHOW_TIP)
   end
 end
 
@@ -4002,7 +4024,7 @@ function Flow:ApplyCollapsedState()
     if collapsed then
       self.scrollFrame:Hide()
       if self.scrollBar then self.scrollBar:Hide() end
-      self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+      self:SetWidth(WINDOW_WIDTH)
       self:SetHeight(38)
     else
       self.scrollFrame:Show()
@@ -4118,7 +4140,7 @@ function Flow:CreateUI()
   if self.uiCreated then return end
   self.uiCreated = true
 
-  self:SetSize(WINDOW_WIDTH_NO_SCROLL, 280)
+  self:SetSize(WINDOW_WIDTH, 280)
   self:SetFrameStrata("DIALOG")
   self:SetClampedToScreen(true)
   self:ClearAllPoints()
@@ -4225,9 +4247,7 @@ function Flow:CreateUI()
     self:ApplyCollapsedState()
   end)
   collapseBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-    GameTooltip:AddLine(L.COLLAPSE_TIP)
-    GameTooltip:Show()
+    ShowHeaderButtonTooltip(btn, TheFlowDB.collapsed and L.EXPAND_TIP or L.COLLAPSE_TIP)
   end)
   collapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.collapseBtn = collapseBtn
@@ -4240,9 +4260,7 @@ function Flow:CreateUI()
     self:RenderAllCards()
   end)
   ignoredViewBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-    GameTooltip:AddLine(L.IGNORED_VIEW_TIP)
-    GameTooltip:Show()
+    ShowHeaderButtonTooltip(btn, self.showingIgnoredView and L.IGNORED_HIDE_TIP or L.IGNORED_SHOW_TIP)
   end)
   ignoredViewBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.ignoredViewBtn = ignoredViewBtn
@@ -4255,9 +4273,7 @@ function Flow:CreateUI()
     self:RenderAllCards()
   end)
   futureStepsToggleBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-    GameTooltip:AddLine(TheFlowDB.hideFutureSteps and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
-    GameTooltip:Show()
+    ShowHeaderButtonTooltip(btn, TheFlowDB.hideFutureSteps and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
   end)
   futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.futureStepsToggleBtn = futureStepsToggleBtn
@@ -4270,9 +4286,7 @@ function Flow:CreateUI()
     self:RenderAllCards()
   end)
   chainNextToggleBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_TOP")
-    GameTooltip:AddLine(L.CHAIN_NEXT_TIP)
-    GameTooltip:Show()
+    ShowHeaderButtonTooltip(btn, TheFlowDB.hideChainNext and L.CHAIN_SHOW_TIP or L.CHAIN_HIDE_TIP)
   end)
   chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.chainNextToggleBtn = chainNextToggleBtn
@@ -4282,7 +4296,7 @@ function Flow:CreateUI()
 
   local scrollFrame = CreateFrame("ScrollFrame", "TheFlowScrollFrame", self, "UIPanelScrollFrameTemplate")
   scrollFrame:SetPoint("TOPLEFT", 10, -38)
-  scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
+  scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
 
   local scrollBar = scrollFrame.ScrollBar or _G["TheFlowScrollFrameScrollBar"]
   if scrollBar then
@@ -4325,26 +4339,21 @@ end
 
 function Flow:UpdateScrollbarVisibility(contentHeight)
   if not self.scrollFrame then return end
+  self:SetWidth(WINDOW_WIDTH)
+  self.scrollFrame:ClearAllPoints()
+  self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
+  self.scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
   if TheFlowDB.collapsed then
     if self.scrollBar then self.scrollBar:Hide() end
-    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
     return
   end
   local viewH = self.scrollFrame:GetHeight() or 0
   local needsScroll = (contentHeight or 0) > (viewH + 1)
   if needsScroll then
-    self:SetWidth(WINDOW_WIDTH_WITH_SCROLL)
-    self.scrollFrame:ClearAllPoints()
-    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
-    self.scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
     if self.scrollBar then
       self.scrollBar:Show()
     end
   else
-    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
-    self.scrollFrame:ClearAllPoints()
-    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
-    self.scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
     self.scrollFrame:SetVerticalScroll(0)
     if self.scrollBar then
       self.scrollBar:Hide()
@@ -4862,7 +4871,7 @@ end
 
 function Flow:AutoFitMainWindowHeight(contentHeight)
   if TheFlowDB.collapsed then
-    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    self:SetWidth(WINDOW_WIDTH)
     self:SetHeight(38)
     if self.scrollBar then self.scrollBar:Hide() end
     self:CheckOverlapAndAutoCollapse()
@@ -4893,7 +4902,7 @@ function Flow:RenderAllCards()
   end
 
   if TheFlowDB.collapsed then
-    self:SetWidth(WINDOW_WIDTH_NO_SCROLL)
+    self:SetWidth(WINDOW_WIDTH)
     self:SetHeight(38)
     if self.scrollBar then self.scrollBar:Hide() end
     return
