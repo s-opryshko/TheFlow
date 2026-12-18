@@ -4373,9 +4373,17 @@ function Flow:UpdateScrollbarVisibility(contentHeight)
     end
   end
   local cardWidth = CARD_WIDTH + (needsScroll and 0 or SCROLLBAR_RESERVE)
-  if self.contentFrame and oldCardWidth ~= cardWidth then
+  if self.contentFrame and oldCardWidth and math.abs(oldCardWidth - cardWidth) > 0.5 then
     self.contentFrame:SetWidth(cardWidth)
-    self:RenderAllCards()
+    if not self.cardWidthRefreshPending and C_Timer and C_Timer.After then
+      self.cardWidthRefreshPending = true
+      C_Timer.After(0, function()
+        self.cardWidthRefreshPending = false
+        if self.scrollFrame and not TheFlowDB.collapsed then
+          self:RenderAllCards()
+        end
+      end)
+    end
   end
 end
 
