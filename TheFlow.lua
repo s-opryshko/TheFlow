@@ -4112,11 +4112,11 @@ function Flow:CreateUI()
   end)
 
   local zoneLabel = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  zoneLabel:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
+  zoneLabel:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 10, 7)
   zoneLabel:SetText(L.ZONE_LABEL)
 
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("LEFT", zoneLabel, "RIGHT", 4, 0)
+  zoneDropdown:SetPoint("BOTTOMLEFT", zoneLabel, "BOTTOMRIGHT", 4, 0)
   UIDropDownMenu_SetWidth(zoneDropdown, 225)
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
@@ -4170,7 +4170,7 @@ function Flow:CreateUI()
   end)
 
   local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
-  collapseBtn:SetPoint("TOPRIGHT", -6, -7)
+  collapseBtn:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -6, 6)
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
     Flow.autoCollapsedByOverlap = false
@@ -4188,7 +4188,7 @@ function Flow:CreateUI()
   self.collapseBtn = collapseBtn
 
   local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
-  ignoredViewBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
+  ignoredViewBtn:SetPoint("BOTTOMRIGHT", collapseBtn, "BOTTOMLEFT", -4, 0)
   ignoredViewBtn:SetScript("OnClick", function()
     self.showingIgnoredView = not self.showingIgnoredView
     self:UpdateHeaderToggleButtons()
@@ -4203,7 +4203,7 @@ function Flow:CreateUI()
   self.ignoredViewBtn = ignoredViewBtn
 
   local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
-  futureStepsToggleBtn:SetPoint("RIGHT", ignoredViewBtn, "LEFT", -4, 0)
+  futureStepsToggleBtn:SetPoint("BOTTOMRIGHT", ignoredViewBtn, "BOTTOMLEFT", -4, 0)
   futureStepsToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideFutureSteps = not (TheFlowDB.hideFutureSteps and true or false)
     self:UpdateHeaderToggleButtons()
@@ -4218,7 +4218,7 @@ function Flow:CreateUI()
   self.futureStepsToggleBtn = futureStepsToggleBtn
 
   local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Book_09")
-  chainNextToggleBtn:SetPoint("RIGHT", futureStepsToggleBtn, "LEFT", -4, 0)
+  chainNextToggleBtn:SetPoint("BOTTOMRIGHT", futureStepsToggleBtn, "BOTTOMLEFT", -4, 0)
   chainNextToggleBtn:SetScript("OnClick", function()
     TheFlowDB.hideChainNext = not (TheFlowDB.hideChainNext and true or false)
     self:UpdateHeaderToggleButtons()
@@ -4231,7 +4231,7 @@ function Flow:CreateUI()
   end)
   chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
   self.chainNextToggleBtn = chainNextToggleBtn
-  spinnerFrame:SetPoint("RIGHT", chainNextToggleBtn, "LEFT", -5, 0)
+  spinnerFrame:SetPoint("BOTTOMRIGHT", chainNextToggleBtn, "BOTTOMLEFT", -5, 0)
 
   self:UpdateHeaderToggleButtons()
 
@@ -4573,7 +4573,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   btn.hl:SetColorTexture(1, 0.82, 0, 0.10)
 
   btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  btn.text:SetPoint("TOPLEFT", 2, -2)
+  btn.text:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 2, 2)
   btn.text:SetJustifyH("LEFT")
   btn.text:SetSpacing(3)
 
@@ -4582,7 +4582,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
 
   local actionBtn = CreateFrame("Button", nil, btn)
   actionBtn:SetSize(18, 18)
-  actionBtn:SetPoint("TOPRIGHT", 0, -2)
+  actionBtn:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 2)
   actionBtn:RegisterForClicks("LeftButtonUp")
   local actionIcon = actionBtn:CreateTexture(nil, "ARTWORK")
   actionIcon:SetAllPoints()
@@ -5238,7 +5238,7 @@ local function InitSettings()
     cb:SetPoint("TOPLEFT", xPos, yPos)
     cb:SetChecked(TheFlowDB[key] ~= false)
     local txt = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    txt:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    txt:SetPoint("BOTTOMLEFT", cb, "BOTTOMRIGHT", 4, 4)
     txt:SetText(label)
     cb:SetScript("OnClick", function(self)
       TheFlowDB[key] = self:GetChecked() and true or false
@@ -5423,6 +5423,17 @@ local function GetContainerItemSnapshot(bag, slot)
   return nil
 end
 
+local function IsBankStorageBag(bag)
+  if type(bag) ~= "number" then return false end
+  local bankContainer = BANK_CONTAINER or -1
+  local firstBankBag = BANK_BAG_1 or 5
+  local lastBankBag = firstBankBag + (NUM_BANKBAGSLOTS or 7) - 1
+  local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+  return bag ~= (REAGENTBANK_CONTAINER or -3)
+    and bag ~= reagentBag
+    and (bag == bankContainer or (bag >= firstBankBag and bag <= lastBankBag))
+end
+
 local function CaptureCharacterBankSnapshot()
   local items = {}
   local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
@@ -5433,13 +5444,15 @@ local function CaptureCharacterBankSnapshot()
   local bankBagCount = NUM_BANKBAGSLOTS or 7
   for bagIndex = 0, bankBagCount do
     local bag = (bagIndex == 0) and bankContainer or (firstBankBag + bagIndex - 1)
-    local slotCount = getNumSlots(bag) or 0
-    for slot = 1, slotCount do
-      local item = GetContainerItemSnapshot(bag, slot)
-      if item then
-        item.bag = bag
-        item.slot = slot
-        items[#items + 1] = item
+    if IsBankStorageBag(bag) then
+      local slotCount = getNumSlots(bag) or 0
+      for slot = 1, slotCount do
+        local item = GetContainerItemSnapshot(bag, slot)
+        if item then
+          item.bag = bag
+          item.slot = slot
+          items[#items + 1] = item
+        end
       end
     end
   end
@@ -5457,7 +5470,12 @@ end
 function Flow:RefreshBankSnapshot()
   if not bankSnapshotFrame then return end
   local snapshot = GetCharacterBankSnapshot()
-  local items = snapshot and snapshot.items or {}
+  local items = {}
+  for _, item in ipairs(snapshot and snapshot.items or {}) do
+    if IsBankStorageBag(item.bag) then
+      items[#items + 1] = item
+    end
+  end
   local infoText = snapshot and snapshot.updatedAt and snapshot.updatedAt > 0
     and string.format(L.BANK_SAVED_AT, date("%Y-%m-%d %H:%M", snapshot.updatedAt))
     or L.BANK_NOT_SCANNED
@@ -5518,7 +5536,14 @@ local function EnsureBankSnapshotFrame()
   frame:SetFrameStrata("DIALOG")
   frame:SetFrameLevel(100)
   frame:SetClampedToScreen(true)
+  frame:SetMovable(true)
   frame:EnableMouse(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", function(movingFrame)
+    movingFrame:StopMovingOrSizing()
+    movingFrame.userMoved = true
+  end)
   if frame.SetBackdrop then
     frame:SetBackdrop({
       bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
@@ -5551,29 +5576,30 @@ local function EnsureBankSnapshotFrame()
   frame:Hide()
 end
 
-local function IsInventoryFrame(frameName)
-  if frameName == "ContainerFrameCombinedBags" and SafeIsShown(_G[frameName]) then
-    return _G[frameName]
+local function GetBackpackFrame()
+  local combinedBags = _G.ContainerFrameCombinedBags
+  if SafeIsShown(combinedBags) then
+    return combinedBags
   end
-  for index = 1, (NUM_CONTAINER_FRAMES or 13) do
-    local frame = _G["ContainerFrame" .. index]
-    if SafeIsShown(frame) then
-      return frame
-    end
+  local backpack = _G.ContainerFrame1
+  if SafeIsShown(backpack) and backpack.GetID and backpack:GetID() == (BACKPACK_CONTAINER or 0) then
+    return backpack
   end
   return nil
 end
 
 local function ShowBankSnapshotAbove(frame)
   EnsureBankSnapshotFrame()
-  bankSnapshotFrame:ClearAllPoints()
-  bankSnapshotFrame:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, 6)
+  if not bankSnapshotFrame.userMoved then
+    bankSnapshotFrame:ClearAllPoints()
+    bankSnapshotFrame:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, 6)
+  end
   Flow:RefreshBankSnapshot()
   bankSnapshotFrame:Show()
 end
 
 local function RefreshBankSnapshotVisibility()
-  local inventoryFrame = IsInventoryFrame("ContainerFrameCombinedBags")
+  local inventoryFrame = GetBackpackFrame()
   if inventoryFrame then
     ShowBankSnapshotAbove(inventoryFrame)
   elseif bankSnapshotFrame then
@@ -5585,7 +5611,7 @@ local function EnsureInventoryFrameHooks()
   local function hook(frame)
     if not frame or hookedInventoryFrames[frame] or type(frame.HookScript) ~= "function" then return end
     hookedInventoryFrames[frame] = true
-    frame:HookScript("OnShow", function(shownFrame) ShowBankSnapshotAbove(shownFrame) end)
+    frame:HookScript("OnShow", RefreshBankSnapshotVisibility)
     frame:HookScript("OnHide", function()
       if C_Timer and C_Timer.After then
         C_Timer.After(0, RefreshBankSnapshotVisibility)
@@ -5595,9 +5621,7 @@ local function EnsureInventoryFrameHooks()
     end)
   end
   hook(_G.ContainerFrameCombinedBags)
-  for index = 1, (NUM_CONTAINER_FRAMES or 13) do
-    hook(_G["ContainerFrame" .. index])
-  end
+  hook(_G.ContainerFrame1)
 end
 
 local RECALC_INTERVAL = 4.0
@@ -5761,9 +5785,7 @@ Flow:SetScript("OnEvent", function(self, event, bagID)
       ScheduleBankSnapshotCapture()
     end
   elseif event == "BAG_UPDATE" then
-    local firstBankBag = BANK_BAG_1 or 5
-    local lastBankBag = firstBankBag + (NUM_BANKBAGSLOTS or 7) - 1
-    if bankIsOpen and (bagID == (BANK_CONTAINER or -1) or (bagID and bagID >= firstBankBag and bagID <= lastBankBag)) then
+    if bankIsOpen and IsBankStorageBag(bagID) then
       ScheduleBankSnapshotCapture()
     end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
