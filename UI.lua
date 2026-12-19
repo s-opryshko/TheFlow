@@ -1460,22 +1460,112 @@ function Flow:CreateUI()
     Flow:CheckOverlapAndAutoCollapse()
   end)
 
-  local zoneLabel = self:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  zoneLabel:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
-  zoneLabel:SetText(L.ZONE_LABEL)
+  local function UpdateModeButtonSize(btn)
+    btn:SetText(TheFlowDB.viewMode == "dungeon" and L.DUNGEON_LABEL or L.ZONE_LABEL)
+    local fs = btn:GetFontString()
+    local tw = (fs and fs:GetStringWidth()) or 50
+    btn:SetWidth(math.max(54, tw + 22))
+  end
+
+  local modeBtn = CreateFrame("Button", "TheFlowModeButton", self, "UIPanelButtonTemplate")
+  modeBtn:SetSize(74, 22)
+  modeBtn:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
+  UpdateModeButtonSize(modeBtn)
+  self.modeBtn = modeBtn
+  self.UpdateModeButtonSize = function() UpdateModeButtonSize(modeBtn) end
+  modeBtn:SetScript("OnClick", function()
+    if TheFlowDB.viewMode == "dungeon" then
+      TheFlowDB.viewMode = "zone"
+    else
+      TheFlowDB.viewMode = "dungeon"
+    end
+    UpdateModeButtonSize(modeBtn)
+    Flow:Refresh(true, false)
+  end)
+  modeBtn:SetScript("OnEnter", function(btn)
+    GameTooltip:SetOwner(btn, "ANCHOR_BOTTOMRIGHT")
+    GameTooltip:SetText(TheFlowDB.viewMode == "dungeon" and L.MODE_SWITCH_TO_ZONE or L.MODE_SWITCH_TO_DUNGEON)
+    GameTooltip:Show()
+  end)
+  modeBtn:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+  end)
+
+  local dungeonDropdownPage = 1
+  local DUNGEONS_PER_PAGE = 15
 
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("LEFT", zoneLabel, "RIGHT", 4, 0)
+  zoneDropdown:SetPoint("LEFT", modeBtn, "RIGHT", -10, -2)
   UIDropDownMenu_SetWidth(zoneDropdown, 130)
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
   UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
     if level ~= 1 then return end
+    if TheFlowDB.viewMode == "dungeon" then
+      local dungeons = DB:GetAvailableDungeons()
+      local totalDungeons = #dungeons
+      local totalPages = math.max(1, math.ceil(totalDungeons / DUNGEONS_PER_PAGE))
+      if dungeonDropdownPage > totalPages then dungeonDropdownPage = totalPages end
+      if dungeonDropdownPage < 1 then dungeonDropdownPage = 1 end
+      local startIdx = (dungeonDropdownPage - 1) * DUNGEONS_PER_PAGE + 1
+      local endIdx = math.min(totalDungeons, startIdx + DUNGEONS_PER_PAGE - 1)
+
+      if totalPages > 1 then
+        local hdr = UIDropDownMenu_CreateInfo()
+        hdr.text = string.format(L.ELITE_MOBS_PAGE or "Page %d / %d", dungeonDropdownPage, totalPages)
+        hdr.isTitle = true
+        hdr.notCheckable = true
+        UIDropDownMenu_AddButton(hdr, level)
+      end
+
+      for i = startIdx, endIdx do
+        local dungeon = dungeons[i]
+        local areaID = dungeon.areaID
+        local info = UIDropDownMenu_CreateInfo()
+        info.text = dungeon.name
+        info.checked = tonumber(TheFlowDB.selectedDungeonAreaID) == areaID
+        info.func = function()
+          TheFlowDB.selectedDungeonAreaID = areaID
+          Flow:Refresh(false, false)
+        end
+        UIDropDownMenu_AddButton(info, level)
+      end
+
+      if totalPages > 1 then
+        if dungeonDropdownPage > 1 then
+          local prevInfo = UIDropDownMenu_CreateInfo()
+          prevInfo.text = "< " .. (PREV or "Previous")
+          prevInfo.notCheckable = true
+          prevInfo.keepShownOnClick = true
+          prevInfo.func = function()
+            dungeonDropdownPage = dungeonDropdownPage - 1
+            ToggleDropDownMenu(1, nil, zoneDropdown, zoneDropdown, 0, 0)
+            ToggleDropDownMenu(1, nil, zoneDropdown, zoneDropdown, 0, 0)
+          end
+          UIDropDownMenu_AddButton(prevInfo, level)
+        end
+        if dungeonDropdownPage < totalPages then
+          local nextInfo = UIDropDownMenu_CreateInfo()
+          nextInfo.text = (NEXT or "Next") .. " >"
+          nextInfo.notCheckable = true
+          nextInfo.keepShownOnClick = true
+          nextInfo.func = function()
+            dungeonDropdownPage = dungeonDropdownPage + 1
+            ToggleDropDownMenu(1, nil, zoneDropdown, zoneDropdown, 0, 0)
+            ToggleDropDownMenu(1, nil, zoneDropdown, zoneDropdown, 0, 0)
+          end
+          UIDropDownMenu_AddButton(nextInfo, level)
+        end
+      end
+      return
+    end
     local info = UIDropDownMenu_CreateInfo()
     info.text = L.CURRENT_ZONE
     info.checked = (tonumber(TheFlowDB.selectedZoneAreaID) or 0) <= 0
     info.func = function()
       TheFlowDB.selectedZoneAreaID = 0
+      TheFlowDB.hideFutureSteps = true
+      Flow:UpdateHeaderToggleButtons()
       Flow:Refresh(false, false)
     end
     UIDropDownMenu_AddButton(info, level)
@@ -1487,6 +1577,8 @@ function Flow:CreateUI()
       info.checked = tonumber(TheFlowDB.selectedZoneAreaID) == areaID
       info.func = function()
         TheFlowDB.selectedZoneAreaID = areaID
+        TheFlowDB.hideFutureSteps = false
+        Flow:UpdateHeaderToggleButtons()
         Flow:Refresh(false, false)
       end
       UIDropDownMenu_AddButton(info, level)
@@ -2318,7 +2410,16 @@ function Flow:RenderAllCards()
   local contentWidth = cardWidth - contentLeft - 3
 
   local total = #self.currentCards
-  if total == 0 then
+  local hasVisibleActive = false
+  if total > 0 and hidePassiveSteps then
+    for _, c in ipairs(self.currentCards) do
+      if c.isActive then
+        hasVisibleActive = true
+        break
+      end
+    end
+  end
+  if total == 0 or (hidePassiveSteps and not hasVisibleActive) then
     local emptyBox = self:GetOrCreateCardBox(1)
     emptyBox.cardIndex = 1
     emptyBox.cardKey = nil
@@ -2326,17 +2427,18 @@ function Flow:RenderAllCards()
     emptyBox.isUserPassive = false
     ApplyCardVisualStyle(emptyBox, true, showDragBar)
 
-    local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
-    emptyBtn.actionBtn:Hide()
-    emptyBtn:SetWidth(contentWidth)
-    emptyBtn.text:SetWidth(contentWidth - 4)
-    emptyBtn.text:SetText(string.format(L.NO_QUESTS, self.lastCandCount or 0, self.lastDbCount or 0))
-    local eh = math.max(36, emptyBtn.text:GetStringHeight() + 8)
-    emptyBtn:SetHeight(eh)
-    emptyBtn:ClearAllPoints()
-    emptyBtn:SetPoint("TOPLEFT", contentLeft, -10)
-    emptyBtn:SetScript("OnClick", nil)
-    emptyBtn:Show()
+    if not emptyBox.emptyText then
+      local et = emptyBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      et:SetJustifyH("LEFT")
+      et:SetWordWrap(true)
+      emptyBox.emptyText = et
+    end
+    emptyBox.emptyText:ClearAllPoints()
+    emptyBox.emptyText:SetPoint("TOPLEFT", contentLeft, -10)
+    emptyBox.emptyText:SetWidth(contentWidth - 4)
+    emptyBox.emptyText:SetText(L.NO_QUESTS)
+    emptyBox.emptyText:Show()
+    local eh = math.max(36, emptyBox.emptyText:GetStringHeight() + 8)
 
     emptyBox:SetHeight(eh + 20)
     emptyBox._baseTopOffset = 0
@@ -2346,6 +2448,10 @@ function Flow:RenderAllCards()
     self.contentFrame:SetHeight(eh + 24)
     self:AutoFitMainWindowHeight(eh + 24)
     return
+  end
+
+  if self.cardBoxes and self.cardBoxes[1] and self.cardBoxes[1].emptyText then
+    self.cardBoxes[1].emptyText:Hide()
   end
 
   local totalY = 0
@@ -2429,13 +2535,27 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
   self.lastDbCount = dbCount
   self.lastCandCount = candCount
 
-  local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
-  if selectedAreaID and selectedAreaID > 0 then
-    UIDropDownMenu_SetText(self.zoneDropdown, DB:GetZoneDisplayName(selectedAreaID))
+  if self.UpdateModeButtonSize then
+    self.UpdateModeButtonSize()
+  elseif self.modeBtn then
+    self.modeBtn:SetText(TheFlowDB.viewMode == "dungeon" and L.DUNGEON_LABEL or L.ZONE_LABEL)
+  end
+  if TheFlowDB.viewMode == "dungeon" then
+    local selectedDungeonID = tonumber(TheFlowDB.selectedDungeonAreaID) or 0
+    if selectedDungeonID > 0 then
+      UIDropDownMenu_SetText(self.zoneDropdown, DB:GetZoneDisplayName(selectedDungeonID))
+    else
+      UIDropDownMenu_SetText(self.zoneDropdown, L.SELECT_DUNGEON)
+    end
   else
-    local playerMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-    local currentZone = DB:ResolveZoneHierarchy(playerMapID).displayZoneName
-    UIDropDownMenu_SetText(self.zoneDropdown, currentZone or zoneName)
+    local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
+    if selectedAreaID and selectedAreaID > 0 then
+      UIDropDownMenu_SetText(self.zoneDropdown, DB:GetZoneDisplayName(selectedAreaID))
+    else
+      local playerMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+      local currentZone = DB:ResolveZoneHierarchy(playerMapID).displayZoneName
+      UIDropDownMenu_SetText(self.zoneDropdown, currentZone or zoneName)
+    end
   end
   self:ApplyCollapsedState()
   self:ApplyBlizzardTrackerVisibility()

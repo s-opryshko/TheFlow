@@ -200,6 +200,7 @@ local function IsQuestProfession(q)
 end
 
 local function MatchesQuestTypeSettings(q)
+  if TheFlowDB.viewMode ~= "dungeon" and DB:IsQuestDungeon(q) then return false end
   local isPvp = IsQuestPvP(q)
   local isElite = IsQuestEliteOrGroup(q)
   local isGrey = IsQuestGrey(q.level)
@@ -1904,6 +1905,46 @@ function Flow:BuildQuestCards()
   self:RebuildIgnoredQuestIndex()
   RebuildActiveQuestMap()
 
+  local isDungeonMode = (TheFlowDB.viewMode == "dungeon")
+  local allIDs = DB:GetAllQuestIDs()
+  local cards = {}
+  local candCount = 0
+
+  if isDungeonMode then
+    local selectedDungeonID = tonumber(TheFlowDB.selectedDungeonAreaID) or 0
+    if selectedDungeonID <= 0 then
+      return {}, L.SELECT_DUNGEON, #allIDs, 0, false
+    end
+    local dungeonUiMapID = DB:GetUiMapID(selectedDungeonID)
+    local dungeonName = DB:GetZoneDisplayName(selectedDungeonID, dungeonUiMapID)
+    local dungeonGroups, dCand = self:BuildGroupsForTargetZone(
+      selectedDungeonID, dungeonUiMapID, dungeonName, nil, nil, allIDs, false, 0, 1
+    )
+    candCount = dCand or 0
+    for _, g in ipairs(dungeonGroups) do
+      if FilterIgnoredQuests(g) then
+        g.inProximity = false
+        g.sortDist = g.minDist or 999
+        g.isActive = not g.isUserPassive
+        g.isPassive = g.isUserPassive and true or false
+        cards[#cards + 1] = g
+      end
+    end
+    local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
+    table.sort(cards, function(a, b)
+      if a.isUserPassive ~= b.isUserPassive then
+        return not a.isUserPassive
+      end
+      local ca = customOrder[a.cardKey]
+      local cb = customOrder[b.cardKey]
+      if ca and cb and ca ~= cb then
+        return ca < cb
+      end
+      return a.primaryQuest.name < b.primaryQuest.name
+    end)
+    return cards, dungeonName, #allIDs, candCount, false
+  end
+
   local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
   local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
@@ -1926,10 +1967,6 @@ function Flow:BuildQuestCards()
     and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
   local px = pos and (pos.x * 100)
   local py = pos and (pos.y * 100)
-
-  local allIDs = DB:GetAllQuestIDs()
-  local cards = {}
-  local candCount = 0
 
   local primaryGroups, pCand = self:BuildGroupsForTargetZone(
     zHierarchy.primaryAreaID,
@@ -2027,17 +2064,10 @@ function Flow:BuildQuestCards()
     return a.primaryQuest.name < b.primaryQuest.name
   end)
 
-  local foundActive = false
   for _, card in ipairs(cards) do
-    if not card.isUserPassive then
-      if not foundActive or card.inProximity then
-        foundActive = true
-        card.isActive = true
-        card.isPassive = false
-      else
-        card.isActive = false
-        card.isPassive = true
-      end
+    if not card.isUserPassive and card.inProximity then
+      card.isActive = true
+      card.isPassive = false
     else
       card.isActive = false
       card.isPassive = true

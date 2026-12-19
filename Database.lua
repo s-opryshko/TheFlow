@@ -289,6 +289,99 @@ function DB:GetAvailableZones()
   return zones
 end
 
+local FALLBACK_DUNGEON_NAMES = {
+  [209]  = "Shadowfang Keep",
+  [491]  = "Razorfen Kraul",
+  [717]  = "The Stockade",
+  [718]  = "Wailing Caverns",
+  [719]  = "Blackfathom Deeps",
+  [721]  = "Gnomeregan",
+  [722]  = "Razorfen Downs",
+  [796]  = "Scarlet Monastery",
+  [1176] = "Zul'Farrak",
+  [1337] = "Uldaman",
+  [1477] = "The Temple of Atal'Hakkar",
+  [1581] = "The Deadmines",
+  [1583] = "Blackrock Spire",
+  [1584] = "Blackrock Depths",
+  [2017] = "Stratholme",
+  [2057] = "Scholomance",
+  [2100] = "Maraudon",
+  [2437] = "Ragefire Chasm",
+  [2557] = "Dire Maul",
+}
+
+function DB:IsDungeonArea(areaID)
+  areaID = tonumber(areaID)
+  if not areaID or areaID <= 0 then return false end
+  if FALLBACK_DUNGEON_NAMES[areaID] then return true end
+  local z = self.zdb or self.ZoneDB or _G.ZoneDB
+  if type(z) == "table" then
+    if type(z.IsDungeonZone) == "function" then
+      local ok, res = pcall(z.IsDungeonZone, z, areaID)
+      if ok and res then return true end
+    end
+    if type(z.private) == "table" and type(z.private.dungeons) == "table" and z.private.dungeons[areaID] then
+      return true
+    end
+  end
+  return false
+end
+
+function DB:IsQuestDungeon(q)
+  if not q then return false end
+  if type(q.zoneOrSort) == "number" and q.zoneOrSort > 0 and self:IsDungeonArea(q.zoneOrSort) then
+    return true
+  end
+  return false
+end
+
+function DB:GetAvailableDungeons()
+  local dungeonsByAreaID = {}
+  local z = self.zdb or self.ZoneDB or _G.ZoneDB
+  local function addDungeon(areaID, name)
+    areaID = tonumber(areaID)
+    if not areaID or areaID <= 0 then return end
+    if not name or name == "" then
+      if type(z) == "table" and type(z.areaIdToName) == "table" and z.areaIdToName[areaID] then
+        name = z.areaIdToName[areaID]
+      else
+        name = FALLBACK_DUNGEON_NAMES[areaID] or self:GetZoneDisplayName(areaID)
+      end
+    end
+    if not name or name == "" or name:match("^Zone #") then return end
+    dungeonsByAreaID[areaID] = {
+      areaID = areaID,
+      uiMapID = self:GetUiMapID(areaID),
+      name = name,
+    }
+  end
+
+  if type(z) == "table" and type(z.private) == "table" and type(z.private.dungeons) == "table" then
+    for areaID, dData in pairs(z.private.dungeons) do
+      local dName = (type(dData) == "table" and dData[1]) or nil
+      addDungeon(areaID, dName)
+    end
+  end
+
+  for areaID, dName in pairs(FALLBACK_DUNGEON_NAMES) do
+    if not dungeonsByAreaID[areaID] then
+      addDungeon(areaID, dName)
+    end
+  end
+
+  local dungeons = {}
+  for _, d in pairs(dungeonsByAreaID) do
+    dungeons[#dungeons + 1] = d
+  end
+  table.sort(dungeons, function(a, b)
+    local aName, bName = string.lower(a.name), string.lower(b.name)
+    if aName == bName then return a.areaID < b.areaID end
+    return aName < bName
+  end)
+  return dungeons
+end
+
 function DB:GetNearestZoneHops(startAreaID, maxHops)
   local ordered = {}
   if not startAreaID or startAreaID <= 0 then
