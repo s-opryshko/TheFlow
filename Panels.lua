@@ -1,0 +1,1058 @@
+local ADDON_NAME, NS = ...
+local Flow = NS.Flow
+local DB = NS.DB
+local L = NS.L
+local GetCurrentCharacterKey = NS.GetCurrentCharacterKey
+local IsForbiddenFrame = NS.IsForbiddenFrame
+local SafeIsShown = NS.SafeIsShown
+local EnsureOverlapHooks = NS.EnsureOverlapHooks
+local IsDragonRank = NS.IsDragonRank
+local IsNpcHostileToPlayer = NS.IsNpcHostileToPlayer
+local ELITE_PORTRAIT_SIZE = NS.ELITE_PORTRAIT_SIZE
+local GetEliteRankColorHex = NS.GetEliteRankColorHex
+local ApplyStaticMobPortrait = NS.ApplyStaticMobPortrait
+local CreatePortraitLevelBadge = NS.CreatePortraitLevelBadge
+local UpdatePortraitLevelBadge = NS.UpdatePortraitLevelBadge
+local ShowEliteMobDBTooltip = NS.ShowEliteMobDBTooltip
+local characterLayoutInitialized = NS.characterLayoutInitialized
+
+-- ============================================================================
+-- Settings, Minimap & Events
+-- ============================================================================
+
+local function GetEliteMobFilterZone(frame)
+  local selectedAreaID = frame and tonumber(frame.selectedZoneAreaID) or 0
+  if selectedAreaID > 0 then
+    return selectedAreaID, DB:GetUiMapID(selectedAreaID), DB:GetZoneDisplayName(selectedAreaID, DB:GetUiMapID(selectedAreaID))
+  end
+  local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
+  local areaID = (zHierarchy and zHierarchy.zoneAreaID) or (rawUiMapID and DB:GetAreaID(rawUiMapID))
+  local uiMapID = (zHierarchy and zHierarchy.zoneUiMapID) or rawUiMapID
+  local zoneName = (zHierarchy and zHierarchy.displayZoneName) or L.CURRENT_ZONE
+  return areaID, uiMapID, zoneName
+end
+
+local function IsNpcInZone(npcID, targetAreaID, targetUiMapID)
+  if not targetAreaID and not targetUiMapID then return true end
+  local spawns = DB:GetNpcSpawns(npcID)
+  if type(spawns) ~= "table" then return false end
+  for zoneID, coords in pairs(spawns) do
+    if type(coords) == "table" and #coords > 0 then
+      local numericZoneID = tonumber(zoneID) or zoneID
+      local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
+      local spawnAreaID = (type(numericZoneID) == "number" and DB:GetAreaID(numericZoneID)) or numericZoneID
+      if (targetAreaID and (numericZoneID == targetAreaID or spawnAreaID == targetAreaID))
+        or (targetUiMapID and (numericZoneID == targetUiMapID or spawnMapID == targetUiMapID)) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function Flow:FocusEliteMobOnMap(npcID)
+  if type(npcID) ~= "number" then return end
+  self.focusedEliteMobNpcID = npcID
+
+  local targetMapID = nil
+  local spawns = DB:GetNpcSpawns(npcID)
+  local preferredAreaID, preferredMapID = GetEliteMobFilterZone(self.eliteMobFrame)
+  if type(spawns) == "table" then
+    for zoneID, coords in pairs(spawns) do
+      if type(coords) == "table" and #coords > 0 then
+        local numericZoneID = tonumber(zoneID) or zoneID
+        local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
+        local spawnAreaID = (type(numericZoneID) == "number" and DB:GetAreaID(numericZoneID)) or numericZoneID
+        if not targetMapID and type(spawnMapID) == "number" then
+          targetMapID = spawnMapID
+        end
+        if (preferredAreaID and (numericZoneID == preferredAreaID or spawnAreaID == preferredAreaID))
+          or (preferredMapID and (numericZoneID == preferredMapID or spawnMapID == preferredMapID)) then
+          if type(spawnMapID) == "number" then
+            targetMapID = spawnMapID
+          end
+          break
+        end
+      end
+    end
+  end
+  if not targetMapID then
+    targetMapID = preferredMapID
+  end
+  self.focusedEliteMobMapID = targetMapID
+
+  if ToggleWorldMap and not SafeIsShown(WorldMapFrame) then
+    pcall(ToggleWorldMap)
+  elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
+    pcall(WorldMapFrame.Show, WorldMapFrame)
+  end
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and targetMapID then
+    pcall(WorldMapFrame.SetMapID, WorldMapFrame, targetMapID)
+  end
+  self:UpdateEliteMobMarkers()
+end
+
+function Flow:RenderEliteMobTable()
+  local frame = self.eliteMobFrame
+  if not frame then return end
+
+  local showKilled = (TheFlowDB.showKilledEliteMobs ~= false)
+  local showUnkilled = (TheFlowDB.showUnkilledEliteMobs ~= false)
+
+  if frame.killedFilterBtn then
+    frame.killedFilterBtn:SetText(showKilled and ("|cff9ca3af" .. L.ELITE_MOBS_HIDE_KILLED .. "|r") or ("|cff35e06f" .. L.ELITE_MOBS_SHOW_KILLED .. "|r"))
+  end
+  if frame.unkilledFilterBtn then
+    frame.unkilledFilterBtn:SetText(showUnkilled and ("|cffff5555" .. L.ELITE_MOBS_HIDE_UNKILLED .. "|r") or ("|cff35e06f" .. L.ELITE_MOBS_SHOW_UNKILLED .. "|r"))
+  end
+
+  local targetAreaID, targetUiMapID, zoneName = GetEliteMobFilterZone(frame)
+  if frame.zoneDropdown and UIDropDownMenu_SetText then
+    local selectedAreaID = tonumber(frame.selectedZoneAreaID) or 0
+    if selectedAreaID > 0 then
+      UIDropDownMenu_SetText(frame.zoneDropdown, zoneName or L.CURRENT_ZONE)
+    else
+      UIDropDownMenu_SetText(frame.zoneDropdown, L.CURRENT_ZONE)
+    end
+  end
+
+  local mobs = {}
+  for npcID, record in pairs(TheFlowDB.eliteMobCatalog or {}) do
+    if type(npcID) == "number" and type(record) == "table" then
+      local rank = record.rank
+      if not IsDragonRank(rank) then
+        rank = DB:GetNpcRank(npcID)
+        if IsDragonRank(rank) then
+          record.rank = rank
+        end
+      end
+      local isKilled = (record.killed == true)
+      local passesFilter = (isKilled and showKilled) or ((not isKilled) and showUnkilled)
+      if IsDragonRank(rank) and IsNpcHostileToPlayer(npcID) and passesFilter and IsNpcInZone(npcID, targetAreaID, targetUiMapID) then
+        local npcInfo = DB:GetNpcInfo(npcID)
+        mobs[#mobs + 1] = {
+          npcID = npcID,
+          name = record.name or DB:GetNpcName(npcID),
+          killed = isKilled,
+          rank = rank,
+          minLevel = (npcInfo and npcInfo.minLevel) or 0,
+        }
+      end
+    end
+  end
+  table.sort(mobs, function(a, b)
+    if a.minLevel == b.minLevel then
+      if a.name == b.name then return a.npcID < b.npcID end
+      return a.name < b.name
+    end
+    return a.minLevel < b.minLevel
+  end)
+
+  local pageSize = 10
+  local pageCount = math.max(1, math.ceil(#mobs / pageSize))
+  frame.page = math.max(1, math.min(frame.page or 1, pageCount))
+  frame.pageText:SetText(string.format(L.ELITE_MOBS_PAGE, frame.page, pageCount))
+  frame.prevButton:SetEnabled(frame.page > 1)
+  frame.nextButton:SetEnabled(frame.page < pageCount)
+  for i, row in ipairs(frame.rows) do
+    local mob = mobs[(frame.page - 1) * pageSize + i]
+    if mob then
+      row.npcID = mob.npcID
+      ApplyStaticMobPortrait(row.portrait, mob.npcID)
+      UpdatePortraitLevelBadge(row.levelBadge, DB:GetNpcInfo(mob.npcID), mob.rank)
+      local nameColor = GetEliteRankColorHex(mob.rank)
+      row.level:SetText(mob.minLevel > 0 and tostring(mob.minLevel) or "")
+      row.name:SetText(string.format("%s%s|r", nameColor, mob.name))
+      row.status:SetText(mob.killed and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r")
+        or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"))
+      row.action:SetText(mob.killed and L.ELITE_MOBS_MARK_NOT_KILLED or L.ELITE_MOBS_MARK_KILLED)
+      row:Show()
+    else
+      row.npcID = nil
+      row:Hide()
+    end
+  end
+  frame.emptyText:SetShown(#mobs == 0)
+end
+
+function Flow:ToggleEliteMobTable()
+  if not self.eliteMobFrame then
+    local frame = CreateFrame("Frame", "TheFlowEliteMobFrame", UIParent, "BackdropTemplate")
+    frame:SetSize(510, 554)
+    frame:SetPoint("CENTER")
+    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    if frame.SetBackdrop then
+      frame:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+      })
+      frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+      frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    end
+    frame:Hide()
+    frame.selectedZoneAreaID = 0
+
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("|cffffd100" .. L.ELITE_MOBS_TITLE .. "|r")
+
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", -3, -3)
+
+    local zoneLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    zoneLabel:SetPoint("TOPLEFT", 14, -40)
+    zoneLabel:SetText(L.ZONE_LABEL)
+
+    local levelHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    levelHeader:SetPoint("TOPLEFT", 68, -60)
+    levelHeader:SetText("|cff9ca3af" .. (L.ELITE_MOBS_LEVEL or "Lvl") .. "|r")
+
+    local nameHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    nameHeader:SetPoint("TOPLEFT", 118, -60)
+    nameHeader:SetText("|cff9ca3af" .. (L.ELITE_MOBS_NAME or "Name") .. "|r")
+
+    local zoneDropdown = CreateFrame("Frame", "TheFlowEliteMobZoneDropdown", frame, "UIDropDownMenuTemplate")
+    zoneDropdown:SetPoint("LEFT", zoneLabel, "RIGHT", 0, -2)
+    UIDropDownMenu_SetWidth(zoneDropdown, 150)
+    UIDropDownMenu_SetText(zoneDropdown, L.CURRENT_ZONE)
+    frame.zoneDropdown = zoneDropdown
+    UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
+      if level ~= 1 then return end
+      local info = UIDropDownMenu_CreateInfo()
+      info.text = L.CURRENT_ZONE
+      info.checked = (tonumber(frame.selectedZoneAreaID) or 0) <= 0
+      info.func = function()
+        frame.selectedZoneAreaID = 0
+        frame.page = 1
+        Flow.focusedEliteMobNpcID = nil
+        Flow:RenderEliteMobTable()
+        Flow:UpdateEliteMobMarkers()
+      end
+      UIDropDownMenu_AddButton(info, level)
+
+      for _, zone in ipairs(DB:GetAvailableZones()) do
+        local areaID = zone.areaID
+        info = UIDropDownMenu_CreateInfo()
+        info.text = zone.name
+        info.checked = tonumber(frame.selectedZoneAreaID) == areaID
+        info.func = function()
+          frame.selectedZoneAreaID = areaID
+          frame.page = 1
+          Flow.focusedEliteMobNpcID = nil
+          Flow:RenderEliteMobTable()
+          Flow:UpdateEliteMobMarkers()
+        end
+        UIDropDownMenu_AddButton(info, level)
+      end
+    end)
+
+    local unkilledFilterBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    unkilledFilterBtn:SetSize(102, 22)
+    unkilledFilterBtn:SetPoint("TOPRIGHT", -14, -36)
+    unkilledFilterBtn:SetScript("OnClick", function()
+      TheFlowDB.showUnkilledEliteMobs = not (TheFlowDB.showUnkilledEliteMobs ~= false)
+      frame.page = 1
+      Flow.focusedEliteMobNpcID = nil
+      Flow:RenderEliteMobTable()
+      Flow:UpdateEliteMobMarkers()
+    end)
+    frame.unkilledFilterBtn = unkilledFilterBtn
+
+    local killedFilterBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    killedFilterBtn:SetSize(96, 22)
+    killedFilterBtn:SetPoint("RIGHT", unkilledFilterBtn, "LEFT", -6, 0)
+    killedFilterBtn:SetScript("OnClick", function()
+      TheFlowDB.showKilledEliteMobs = not (TheFlowDB.showKilledEliteMobs ~= false)
+      frame.page = 1
+      Flow.focusedEliteMobNpcID = nil
+      Flow:RenderEliteMobTable()
+      Flow:UpdateEliteMobMarkers()
+    end)
+    frame.killedFilterBtn = killedFilterBtn
+
+    frame.rows = {}
+    for i = 1, 10 do
+      local row = CreateFrame("Frame", nil, frame)
+      row:SetPoint("TOPLEFT", 14, -70 - (i - 1) * 44)
+      row:SetSize(482, 42)
+
+      local portraitBg = row:CreateTexture(nil, "BACKGROUND")
+      portraitBg:SetSize(ELITE_PORTRAIT_SIZE, ELITE_PORTRAIT_SIZE)
+      portraitBg:SetPoint("LEFT", 2, 0)
+      portraitBg:SetColorTexture(0.12, 0.14, 0.18, 0.9)
+
+      local portrait = CreateFrame("PlayerModel", nil, row)
+      portrait:SetSize(ELITE_PORTRAIT_SIZE, ELITE_PORTRAIT_SIZE)
+      portrait:SetPoint("LEFT", 2, 0)
+      row.portrait = portrait
+      row.levelBadge = CreatePortraitLevelBadge(row, portrait)
+
+      row.level = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.level:SetPoint("LEFT", portrait, "RIGHT", 10, 0)
+      row.level:SetWidth(40)
+      row.level:SetJustifyH("LEFT")
+
+      row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.name:SetPoint("LEFT", row.level, "RIGHT", 10, 0)
+      row.name:SetWidth(198)
+      row.name:SetJustifyH("LEFT")
+
+      local selectBtn = CreateFrame("Button", nil, row)
+      selectBtn:SetPoint("TOPLEFT", 0, 0)
+      selectBtn:SetPoint("BOTTOMRIGHT", -186, 0)
+      selectBtn:SetFrameLevel(row:GetFrameLevel() + 5)
+      local hl = selectBtn:CreateTexture(nil, "HIGHLIGHT")
+      hl:SetAllPoints()
+      hl:SetColorTexture(1, 0.82, 0.15, 0.12)
+      selectBtn:SetScript("OnClick", function()
+        if row.npcID then
+          Flow:FocusEliteMobOnMap(row.npcID)
+        end
+      end)
+      selectBtn:SetScript("OnEnter", function(btn)
+        if row.npcID then
+          ShowEliteMobDBTooltip(btn, row.npcID, TheFlowDB.eliteMobCatalog[row.npcID])
+        end
+      end)
+      selectBtn:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+      end)
+      row.selectBtn = selectBtn
+
+      row.status = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.status:SetPoint("RIGHT", -110, 0)
+      row.status:SetWidth(70)
+      row.status:SetJustifyH("RIGHT")
+      row.action = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+      row.action:SetSize(104, 20)
+      row.action:SetPoint("RIGHT", -2, 0)
+      row.action:SetScript("OnClick", function()
+        if row.npcID then
+          local mobRecord = TheFlowDB.eliteMobCatalog[row.npcID]
+          Flow:SetEliteMobKilled(row.npcID, not (mobRecord and mobRecord.killed))
+        end
+      end)
+      frame.rows[i] = row
+    end
+
+    frame.emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    frame.emptyText:SetPoint("CENTER", 0, 5)
+    frame.emptyText:SetWidth(380)
+    frame.emptyText:SetJustifyH("CENTER")
+    frame.emptyText:SetText(L.ELITE_MOBS_EMPTY)
+
+    frame.prevButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    frame.prevButton:SetSize(30, 22)
+    frame.prevButton:SetPoint("BOTTOMLEFT", 14, 12)
+    frame.prevButton:SetText("<")
+    frame.prevButton:SetScript("OnClick", function()
+      frame.page = math.max(1, (frame.page or 1) - 1)
+      Flow:RenderEliteMobTable()
+    end)
+
+    frame.pageText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    frame.pageText:SetPoint("BOTTOM", 0, 17)
+
+    frame.nextButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    frame.nextButton:SetSize(30, 22)
+    frame.nextButton:SetPoint("BOTTOMRIGHT", -14, 12)
+    frame.nextButton:SetText(">")
+    frame.nextButton:SetScript("OnClick", function()
+      frame.page = (frame.page or 1) + 1
+      Flow:RenderEliteMobTable()
+    end)
+
+    frame:SetScript("OnShow", function()
+      Flow:RenderEliteMobTable()
+    end)
+    self.eliteMobFrame = frame
+  end
+
+  if self.eliteMobFrame:IsShown() then
+    self.eliteMobFrame:Hide()
+  else
+    self.eliteMobFrame:Show()
+    self:RenderEliteMobTable()
+  end
+end
+
+local function InitSettings()
+  if Flow.settingsInitialized then return end
+  Flow.settingsInitialized = true
+
+  local opts = CreateFrame("Frame", "TheFlowSettingsFrame", UIParent, "BackdropTemplate")
+  opts:SetSize(270, 570)
+  opts:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
+  opts:SetFrameStrata("FULLSCREEN_DIALOG")
+  opts:SetClampedToScreen(true)
+  opts:SetMovable(true)
+  opts:EnableMouse(true)
+  opts:RegisterForDrag("LeftButton")
+  opts:SetScript("OnDragStart", opts.StartMoving)
+  opts:SetScript("OnDragStop", opts.StopMovingOrSizing)
+
+  if opts.SetBackdrop then
+    opts:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    opts:SetBackdropColor(0.06, 0.07, 0.09, 0.96)
+    opts:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+  end
+  opts:Hide()
+  Flow.settingsFrame = opts
+
+  local title = opts:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetText(string.format(L.SETTINGS_TITLE, SETTINGS or "Settings"))
+
+  local close = CreateFrame("Button", nil, opts, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -3, -3)
+
+  local function MakeCheck(parent, label, key, xPos, yPos, onToggle)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", xPos, yPos)
+    cb:SetChecked(TheFlowDB[key] ~= false)
+    local txt = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    txt:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    txt:SetText(label)
+    cb:SetScript("OnClick", function(self)
+      TheFlowDB[key] = self:GetChecked() and true or false
+      if onToggle then
+        onToggle(TheFlowDB[key])
+      else
+        Flow:Refresh(true)
+      end
+    end)
+    return cb
+  end
+
+  local questTypesBox = CreateFrame("Frame", nil, opts, "BackdropTemplate")
+  questTypesBox:SetSize(246, 286)
+  questTypesBox:SetPoint("TOPLEFT", 12, -38)
+  if questTypesBox.SetBackdrop then
+    questTypesBox:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 12, edgeSize = 10,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    questTypesBox:SetBackdropColor(0.09, 0.11, 0.14, 0.85)
+    questTypesBox:SetBackdropBorderColor(0.45, 0.50, 0.58, 0.85)
+  end
+  local qtHeader = questTypesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  qtHeader:SetPoint("TOPLEFT", 0, -8)
+  qtHeader:SetText("|cffffd100" .. L.OPT_GROUP_QUEST_TYPES .. "|r")
+
+  MakeCheck(questTypesBox, L.OPT_GREY, "showGreyQuests", 0, -24)
+  MakeCheck(questTypesBox, L.OPT_GREEN, "showGreenQuests", 0, -50)
+  MakeCheck(questTypesBox, L.OPT_ORANGE, "showOrangeQuests", 0, -76)
+  MakeCheck(questTypesBox, L.OPT_RED, "showRedQuests", 0, -102)
+  MakeCheck(questTypesBox, L.OPT_ELITE, "showEliteQuests", 0, -128)
+  MakeCheck(questTypesBox, L.OPT_PVP, "showPvpQuests", 0, -154)
+  MakeCheck(questTypesBox, L.OPT_SEASONAL, "showSeasonalQuests", 0, -180)
+  MakeCheck(questTypesBox, L.OPT_CLASS, "showClassQuests", 0, -206)
+  MakeCheck(questTypesBox, L.OPT_PROFESSION, "showProfessionQuests", 0, -232)
+  MakeCheck(questTypesBox, L.OPT_OTHER, "showOtherQuests", 0, -258)
+
+  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -344, function()
+    Flow:ApplyBlizzardTrackerVisibility()
+  end)
+  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -372, function()
+    Flow:ApplyBlizzardAreaHighlightSetting()
+  end)
+  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -400, function() end)
+  MakeCheck(opts, L.OPT_ELITE_MOB_MAP, "showEliteMobMapMarkers", 12, -428, function()
+    Flow:UpdateEliteMobMarkers()
+  end)
+
+  local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
+  refreshBtn:SetSize(220, 22)
+  refreshBtn:SetPoint("TOPLEFT", 12, -460)
+  refreshBtn:SetText(L.REFRESH_TIP)
+  refreshBtn:SetScript("OnClick", function()
+    TheFlowDB.customCardOrder = {}
+    TheFlowDB.inactiveCards = {}
+    Flow:ClearZoneCache()
+    Flow:StartInitialLoadSpin()
+  end)
+  Flow.refreshBtn = refreshBtn
+
+  local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  note:SetPoint("TOPLEFT", 12, -496)
+  note:SetWidth(240)
+  note:SetJustifyH("LEFT")
+  note:SetText(L.OPT_NOTE)
+end
+
+function Flow:ToggleSettings()
+  InitSettings()
+  if self.settingsFrame:IsShown() then
+    self.settingsFrame:Hide()
+  else
+    self.settingsFrame:Show()
+  end
+end
+
+local minimapBtn = CreateFrame("Button", "TheFlowMinimapButton", Minimap)
+minimapBtn:SetSize(31, 31)
+minimapBtn:SetFrameStrata("MEDIUM")
+minimapBtn:SetFrameLevel(8)
+minimapBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+minimapBtn:RegisterForDrag("LeftButton")
+
+local overlay = minimapBtn:CreateTexture(nil, "OVERLAY")
+overlay:SetSize(53, 53)
+overlay:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+overlay:SetPoint("TOPLEFT")
+
+local icon = minimapBtn:CreateTexture(nil, "BACKGROUND")
+icon:SetSize(20, 20)
+icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+icon:SetPoint("CENTER", 0, 1)
+
+local hl = minimapBtn:CreateTexture(nil, "HIGHLIGHT")
+hl:SetTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+hl:SetBlendMode("ADD")
+hl:SetAllPoints()
+
+local function UpdateMinimapPosition()
+  local angle = math.rad(TheFlowDB.minimapAngle or 220)
+  local mmWidth = (Minimap and Minimap:GetWidth()) or 140
+  local mmHeight = (Minimap and Minimap:GetHeight()) or 140
+  local radius = (math.max(mmWidth, mmHeight) * 0.5) + 10
+  minimapBtn:ClearAllPoints()
+  minimapBtn:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+minimapBtn:SetScript("OnDragStart", function(self)
+  self:SetScript("OnUpdate", function()
+    local mx, my = Minimap:GetCenter()
+    local cx, cy = GetCursorPosition()
+    local scale = Minimap:GetEffectiveScale()
+    TheFlowDB.minimapAngle = math.deg(math.atan2((cy / scale) - my, (cx / scale) - mx))
+    UpdateMinimapPosition()
+  end)
+end)
+minimapBtn:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+minimapBtn:SetScript("OnClick", function(_, btn)
+  if btn == "RightButton" then
+    if TheFlowDB.shown then
+      Flow:ClearMapHighlight()
+      Flow:Hide()
+      TheFlowDB.shown = false
+    else
+      TheFlowDB.shown = true
+      Flow:Show()
+      Flow:Refresh(false)
+    end
+  else
+    Flow:ToggleSettings()
+  end
+end)
+minimapBtn:SetScript("OnEnter", function(self)
+  GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+  GameTooltip:AddLine("|cffffd100The Flow|r")
+  GameTooltip:AddLine(L.MINIMAP_LCLICK, 1, 1, 1)
+  GameTooltip:AddLine(L.MINIMAP_RCLICK, 1, 1, 1)
+  GameTooltip:Show()
+end)
+minimapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+SLASH_THEFLOW1 = "/flow"
+SlashCmdList["THEFLOW"] = function()
+  if TheFlowDB.shown then
+    Flow:ClearMapHighlight()
+    Flow:Hide()
+    TheFlowDB.shown = false
+  else
+    TheFlowDB.shown = true
+    Flow:Show()
+    Flow:Refresh(false)
+  end
+end
+
+local bankSnapshotFrame
+local bankSnapshotItems = {}
+local bankSnapshotHeaders = {}
+local bankIsOpen = false
+
+local function GetCurrentCharacterFaction()
+  if UnitFactionGroup then
+    local faction = UnitFactionGroup("player")
+    if faction == "Alliance" or faction == "Horde" then
+      return faction
+    end
+  end
+  return "Neutral"
+end
+
+local function GetContainerItemSnapshot(bag, slot)
+  if C_Container and C_Container.GetContainerItemInfo then
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if not info then return nil end
+    return {
+      link = info.hyperlink or (C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)),
+      icon = info.iconFileID,
+      count = info.stackCount or 1,
+    }
+  end
+  if GetContainerItemInfo then
+    local icon, count, _, _, _, _, link = GetContainerItemInfo(bag, slot)
+    if link then
+      return { link = link, icon = icon, count = count or 1 }
+    end
+  end
+  return nil
+end
+
+local function IsBankStorageBag(bag)
+  if type(bag) ~= "number" then return false end
+  local bankContainer = BANK_CONTAINER or -1
+  local firstBankBag = BANK_BAG_1 or 5
+  local lastBankBag = firstBankBag + (NUM_BANKBAGSLOTS or 7) - 1
+  local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+  return bag ~= (REAGENTBANK_CONTAINER or -3)
+    and bag ~= reagentBag
+    and (bag == bankContainer or (bag >= firstBankBag and bag <= lastBankBag))
+end
+
+local function CaptureCharacterBankSnapshot()
+  local items = {}
+  local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  if not getNumSlots then return end
+
+  local bankContainer = BANK_CONTAINER or -1
+  local firstBankBag = BANK_BAG_1 or 5
+  local bankBagCount = NUM_BANKBAGSLOTS or 7
+  for bagIndex = 0, bankBagCount do
+    local bag = (bagIndex == 0) and bankContainer or (firstBankBag + bagIndex - 1)
+    if IsBankStorageBag(bag) then
+      local slotCount = getNumSlots(bag) or 0
+      for slot = 1, slotCount do
+        local item = GetContainerItemSnapshot(bag, slot)
+        if item then
+          item.bag = bag
+          item.slot = slot
+          items[#items + 1] = item
+        end
+      end
+    end
+  end
+
+  TheFlowDB.bankSnapshots = TheFlowDB.bankSnapshots or {}
+  TheFlowDB.bankSnapshots[GetCurrentCharacterKey()] = {
+    faction = GetCurrentCharacterFaction(),
+    updatedAt = time and time() or 0,
+    items = items,
+  }
+  if bankSnapshotFrame and bankSnapshotFrame:IsShown() then
+    Flow:RefreshBankSnapshot()
+  end
+end
+
+function Flow:RefreshBankSnapshot()
+  if not bankSnapshotFrame then return end
+  local snapshots = type(TheFlowDB.bankSnapshots) == "table" and TheFlowDB.bankSnapshots or {}
+  local currentCharKey = GetCurrentCharacterKey()
+  local playerFaction = GetCurrentCharacterFaction()
+
+  -- Backfill faction on legacy snapshot for the current character
+  if type(snapshots[currentCharKey]) == "table" and not snapshots[currentCharKey].faction then
+    snapshots[currentCharKey].faction = playerFaction
+  end
+
+  local charKeys = {}
+  for charKey, snapshot in pairs(snapshots) do
+    if type(snapshot) == "table" and snapshot.faction == playerFaction then
+      charKeys[#charKeys + 1] = charKey
+    end
+  end
+  table.sort(charKeys)
+
+  local sections = {}
+  local totalItems = 0
+  for _, charKey in ipairs(charKeys) do
+    local snapshot = snapshots[charKey]
+    local charItems = {}
+    for _, item in ipairs(snapshot and snapshot.items or {}) do
+      if type(item) == "table" and IsBankStorageBag(item.bag) then
+        charItems[#charItems + 1] = {
+          link = item.link,
+          icon = item.icon,
+          count = item.count or 1,
+          bag = item.bag,
+          slot = item.slot,
+          charKey = charKey,
+        }
+        totalItems = totalItems + 1
+      end
+    end
+    sections[#sections + 1] = {
+      charKey = charKey,
+      items = charItems,
+    }
+  end
+
+  bankSnapshotFrame.title:SetText(string.format(L.BANK_ITEMS_FACTION, playerFaction))
+  local infoText = #charKeys > 0
+    and string.format(L.BANK_SUMMARY, #charKeys, totalItems)
+    or L.BANK_NOT_SCANNED
+  bankSnapshotFrame.info:SetText(infoText)
+
+  for _, header in ipairs(bankSnapshotHeaders) do
+    header:Hide()
+  end
+  for _, itemButton in ipairs(bankSnapshotItems) do
+    itemButton:Hide()
+  end
+  if #sections == 0 then
+    bankSnapshotFrame.empty:Show()
+  else
+    bankSnapshotFrame.empty:Hide()
+  end
+
+  local columns = 7
+  local yOffset = 4
+  local buttonIndex = 0
+  for sectionIndex, section in ipairs(sections) do
+    local header = bankSnapshotHeaders[sectionIndex]
+    if not header then
+      header = bankSnapshotFrame.content:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+      header:SetWidth(274)
+      header:SetJustifyH("LEFT")
+      bankSnapshotHeaders[sectionIndex] = header
+    end
+    header:ClearAllPoints()
+    header:SetPoint("TOPLEFT", 6, -yOffset)
+    header:SetText(string.format("|cffffd100%s|r  |cff9ca3af(%d)|r", section.charKey, #section.items))
+    header:Show()
+    yOffset = yOffset + 18
+
+    for itemPos, item in ipairs(section.items) do
+      buttonIndex = buttonIndex + 1
+      local itemButton = bankSnapshotItems[buttonIndex]
+      if not itemButton then
+        itemButton = CreateFrame("Button", nil, bankSnapshotFrame.content)
+        itemButton:SetSize(36, 36)
+        itemButton.icon = itemButton:CreateTexture(nil, "ARTWORK")
+        itemButton.icon:SetAllPoints()
+        itemButton.count = itemButton:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+        itemButton.count:SetPoint("BOTTOMRIGHT", -1, 1)
+        local highlight = itemButton:CreateTexture(nil, "HIGHLIGHT")
+        highlight:SetAllPoints()
+        highlight:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
+        highlight:SetBlendMode("ADD")
+        itemButton:SetScript("OnEnter", function(button)
+          if button.itemLink then
+            GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+            GameTooltip:SetHyperlink(button.itemLink)
+            if button.ownerName and button.ownerName ~= "" then
+              GameTooltip:AddLine(string.format(L.BANK_CHAR_TIP, button.ownerName), 0.65, 0.72, 0.82)
+            end
+            GameTooltip:Show()
+          end
+        end)
+        itemButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        bankSnapshotItems[buttonIndex] = itemButton
+      end
+      itemButton.itemLink = item.link
+      itemButton.ownerName = item.charKey
+      itemButton.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+      itemButton.count:SetText((item.count or 1) > 1 and tostring(item.count) or "")
+      local column = (itemPos - 1) % columns
+      local row = math.floor((itemPos - 1) / columns)
+      itemButton:ClearAllPoints()
+      itemButton:SetPoint("TOPLEFT", 6 + column * 40, -(yOffset + row * 40))
+      itemButton:Show()
+    end
+
+    local rows = math.ceil(#section.items / columns)
+    yOffset = yOffset + rows * 40 + 8
+  end
+  bankSnapshotFrame.content:SetHeight(math.max(40, yOffset + 4))
+  bankSnapshotFrame.scroll:SetVerticalScroll(0)
+end
+
+local function EnsureBankSnapshotFrame()
+  if bankSnapshotFrame then return end
+  local frame = CreateFrame("Frame", "TheFlowBankSnapshotFrame", UIParent, "BackdropTemplate")
+  frame:SetSize(330, 260)
+  frame:SetPoint("CENTER")
+  frame:SetFrameStrata("DIALOG")
+  frame:SetFrameLevel(100)
+  frame:SetClampedToScreen(true)
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", function(movingFrame)
+    movingFrame:StopMovingOrSizing()
+    movingFrame.userMoved = true
+  end)
+  if frame.SetBackdrop then
+    frame:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+    frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+  end
+
+  local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -3, -3)
+
+  frame.title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  frame.title:SetPoint("TOPLEFT", 10, -8)
+  frame.info = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  frame.info:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -4)
+  frame.empty = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  frame.empty:SetPoint("CENTER", 0, -12)
+  frame.empty:SetText(L.BANK_NOT_SCANNED)
+  frame.empty:Hide()
+
+  frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+  frame.scroll:SetPoint("TOPLEFT", 8, -38)
+  frame.scroll:SetPoint("BOTTOMRIGHT", -28, 8)
+  local content = CreateFrame("Frame", nil, frame.scroll)
+  content:SetSize(286, 40)
+  frame.scroll:SetScrollChild(content)
+  frame.content = content
+  bankSnapshotFrame = frame
+  Flow:RefreshBankSnapshot()
+  frame:Hide()
+end
+
+function Flow:ToggleBankSnapshot()
+  EnsureBankSnapshotFrame()
+  if bankSnapshotFrame:IsShown() then
+    bankSnapshotFrame:Hide()
+  else
+    self:RefreshBankSnapshot()
+    bankSnapshotFrame:Show()
+  end
+end
+
+local RECALC_INTERVAL = 4.0
+local INITIAL_SPIN_DURATION = 1.5
+local initLoadTimer = 0
+local recalcTimer = 0
+local overlapCheckTimer = 0
+local function ScheduleBankSnapshotCapture()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.2, function()
+      if bankIsOpen then
+        CaptureCharacterBankSnapshot()
+      end
+    end)
+  else
+    CaptureCharacterBankSnapshot()
+  end
+end
+
+local initialLoadDone = false
+local pendingEventRefresh = false
+local eventThrottleTimer = 0
+
+function Flow:StartInitialLoadSpin()
+  self:CreateUI()
+  initialLoadDone = false
+  initLoadTimer = 0
+  recalcTimer = 0
+  self:SetSpinnerMode("FAST", INITIAL_SPIN_DURATION)
+  self:Refresh(true, true)
+end
+
+Flow:SetScript("OnUpdate", function(self, elapsed)
+  overlapCheckTimer = overlapCheckTimer + elapsed
+  if overlapCheckTimer >= 0.20 then
+    overlapCheckTimer = 0
+    EnsureOverlapHooks()
+    if TheFlowDB and TheFlowDB.shown then
+      self:CheckOverlapAndAutoCollapse()
+    end
+  end
+
+  if self.spinnerMode == "FAST" then
+    self:UpdateSpinnerVisual(elapsed)
+  end
+
+  if pendingEventRefresh then
+    eventThrottleTimer = eventThrottleTimer + elapsed
+    if eventThrottleTimer >= 0.25 then
+      pendingEventRefresh = false
+      eventThrottleTimer = 0
+      if self:IsShown() then
+        self:Refresh(false, initialLoadDone == false)
+      end
+    end
+  end
+
+  if not initialLoadDone then
+    initLoadTimer = initLoadTimer + elapsed
+    if initLoadTimer >= INITIAL_SPIN_DURATION then
+      initialLoadDone = true
+      recalcTimer = 0
+      self:Refresh(true, false)
+    end
+  else
+    recalcTimer = recalcTimer + elapsed
+    if recalcTimer >= RECALC_INTERVAL then
+      recalcTimer = 0
+      self:Refresh(false, false)
+    end
+  end
+end)
+
+Flow:RegisterEvent("PLAYER_ENTERING_WORLD")
+Flow:RegisterEvent("QUEST_LOG_UPDATE")
+Flow:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+Flow:RegisterEvent("ZONE_CHANGED")
+Flow:RegisterEvent("BANKFRAME_OPENED")
+Flow:RegisterEvent("BANKFRAME_CLOSED")
+Flow:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
+Flow:RegisterEvent("BAG_UPDATE")
+Flow:RegisterEvent("BAG_UPDATE_DELAYED")
+Flow:RegisterEvent("PLAYER_TARGET_CHANGED")
+Flow:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+Flow:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+Flow:RegisterEvent("UNIT_HEALTH")
+Flow:RegisterEvent("PLAYER_REGEN_ENABLED")
+Flow:RegisterEvent("LOOT_READY")
+Flow:RegisterEvent("LOOT_OPENED")
+local function SellAllJunkItems()
+  if not TheFlowDB or TheFlowDB.autoSellJunk == false then return end
+  local soldCount = 0
+  local totalCopper = 0
+  local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  local getItemInfo = (C_Container and C_Container.GetContainerItemInfo) or nil
+  local useContainerItem = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+  local getGlobalItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not getNumSlots or not useContainerItem or not getGlobalItemInfo then return end
+
+  for bag = 0, 4 do
+    local numSlots = getNumSlots(bag) or 0
+    for slot = 1, numSlots do
+      local itemLink, quality, stackCount
+      if getItemInfo then
+        local info = getItemInfo(bag, slot)
+        if info and not info.hasNoValue then
+          itemLink = info.hyperlink
+          quality = info.quality
+          stackCount = info.stackCount or 1
+        end
+      elseif GetContainerItemInfo then
+        local _, count, _, q, _, _, link, _, noValue = GetContainerItemInfo(bag, slot)
+        if not noValue then
+          itemLink = link
+          quality = q
+          stackCount = count or 1
+        end
+      end
+      if itemLink and quality == 0 then
+        local _, _, _, _, _, _, _, _, _, _, sellPrice = getGlobalItemInfo(itemLink)
+        if sellPrice and sellPrice > 0 then
+          totalCopper = totalCopper + (sellPrice * (stackCount or 1))
+          soldCount = soldCount + (stackCount or 1)
+          useContainerItem(bag, slot)
+        end
+      end
+    end
+  end
+
+  if soldCount > 0 then
+    local getCoinTextureString = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+    local priceStr = (getCoinTextureString and getCoinTextureString(totalCopper)) or string.format("%dg %ds %dc", math.floor(totalCopper / 10000), math.floor((totalCopper % 10000) / 100), totalCopper % 100)
+    print(string.format(L.AUTO_SELL_MSG, soldCount, priceStr))
+  end
+end
+
+Flow:RegisterEvent("ZONE_CHANGED_INDOORS")
+Flow:RegisterEvent("MERCHANT_SHOW")
+Flow:SetScript("OnEvent", function(self, event, arg1)
+  if event == "PLAYER_TARGET_CHANGED" then
+    self:RecordEliteMobUnit("target")
+  elseif event == "UPDATE_MOUSEOVER_UNIT" then
+    self:RecordEliteMobUnit("mouseover")
+  elseif event == "NAME_PLATE_UNIT_ADDED" then
+    self:RecordEliteMobUnit(arg1)
+  elseif event == "UNIT_HEALTH" then
+    if arg1 == "target" or arg1 == "mouseover" or (type(arg1) == "string" and arg1:sub(1, 9) == "nameplate") then
+      self:RecordEliteMobUnit(arg1)
+    end
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    self:RecordEliteMobUnit("target")
+    self:RecordEliteMobUnit("mouseover")
+  elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
+    self:CheckEliteMobLootSources()
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    self:InitDB()
+    if not characterLayoutInitialized then
+      characterLayoutInitialized = true
+      TheFlowDB.selectedZoneAreaID = 0
+      TheFlowDB.userMoved = false
+      TheFlowDB.point = "TOPLEFT"
+      TheFlowDB.relPoint = "TOPLEFT"
+      TheFlowDB.x = 0
+      TheFlowDB.y = 0
+    end
+    self:CreateUI()
+    UpdateMinimapPosition()
+    if TheFlowDB.shown then
+      self:Show()
+    else
+      self:Hide()
+    end
+    self:ApplyBlizzardTrackerVisibility()
+    self:ApplyBlizzardAreaHighlightSetting()
+    self:SetSpinnerMode("FAST", 30)
+    local okSeed = pcall(self.SeedEliteMobCatalogFromDB, self, false, function()
+      self:UpdateEliteMobMarkers()
+      self:StartInitialLoadSpin()
+    end)
+    if not okSeed then
+      self:UpdateEliteMobMarkers()
+      self:StartInitialLoadSpin()
+    end
+  elseif event == "MERCHANT_SHOW" then
+    SellAllJunkItems()
+  elseif event == "BANKFRAME_OPENED" then
+    bankIsOpen = true
+    ScheduleBankSnapshotCapture()
+  elseif event == "BANKFRAME_CLOSED" then
+    bankIsOpen = false
+  elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "BAG_UPDATE_DELAYED" then
+    if bankIsOpen then
+      ScheduleBankSnapshotCapture()
+    end
+  elseif event == "BAG_UPDATE" then
+    if bankIsOpen and IsBankStorageBag(arg1) then
+      ScheduleBankSnapshotCapture()
+    end
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
+    if self:IsShown() then
+      pendingEventRefresh = true
+    end
+    if self.eliteMobFrame and self.eliteMobFrame:IsShown() and (tonumber(self.eliteMobFrame.selectedZoneAreaID) or 0) <= 0 then
+      self.eliteMobFrame.page = 1
+      self:RenderEliteMobTable()
+    end
+  else
+    if self:IsShown() and initialLoadDone then
+      pendingEventRefresh = true
+    end
+  end
+end)

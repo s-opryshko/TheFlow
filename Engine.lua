@@ -1,0 +1,2060 @@
+-- ============================================================================
+-- Engine.lua (Quest filtering, grouping, proximity & card builder)
+-- ============================================================================
+
+local ADDON_NAME, NS = ...
+local Flow = NS.Flow
+local DB = NS.DB
+local L = NS.L
+local GetCurrentCharacterKey = NS.GetCurrentCharacterKey
+local L_GIVER_LABEL = NS.L_GIVER_LABEL
+local L_TAKER_LABEL = NS.L_TAKER_LABEL
+local L_COMPLETE_OBJ = NS.L_COMPLETE_OBJ
+local L_FAILED_LABEL = NS.L_FAILED_LABEL
+local activeQuestMap = NS.activeQuestMap
+local RebuildActiveQuestMap = NS.RebuildActiveQuestMap
+local IsQuestCompleted = NS.IsQuestCompleted
+local IsQuestActive = NS.IsQuestActive
+local IsQuestReadyToTurnIn = NS.IsQuestReadyToTurnIn
+local IsQuestFailed = NS.IsQuestFailed
+local IsQuestGrey = NS.IsQuestGrey
+local IsQuestOrange = NS.IsQuestOrange
+local IsQuestRed = NS.IsQuestRed
+local IsQuestGreen = NS.IsQuestGreen
+local EVENT_AND_SEASONAL_SORT_IDS = NS.EVENT_AND_SEASONAL_SORT_IDS
+local PVP_SORT_OR_ZONE_IDS = NS.PVP_SORT_OR_ZONE_IDS
+local CLASS_QUEST_SORT_IDS = NS.CLASS_QUEST_SORT_IDS
+local PROFESSION_QUEST_SORT_IDS = NS.PROFESSION_QUEST_SORT_IDS
+
+local playerFaction = UnitFactionGroup("player")
+
+local CLASS_BITS = {
+  WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8, PRIEST = 16,
+  SHAMAN = 64, MAGE = 128, WARLOCK = 256, DRUID = 1024,
+}
+local ALLIANCE_RACE_MASK = 77
+local HORDE_RACE_MASK = 178
+
+local PROFESSION_SKILL_NAMES = {
+  [129] = { "First Aid", "Первая помощь" },
+  [164] = { "Blacksmithing", "Кузнечное дело" },
+  [165] = { "Leatherworking", "Кожевничество" },
+  [171] = { "Alchemy", "Алхимия" },
+  [182] = { "Herbalism", "Травничество" },
+  [185] = { "Cooking", "Кулинария" },
+  [186] = { "Mining", "Горное дело" },
+  [197] = { "Tailoring", "Портняжное дело" },
+  [202] = { "Engineering", "Инженерное дело" },
+  [333] = { "Enchanting", "Наложение чар" },
+  [356] = { "Fishing", "Рыбная ловля" },
+  [393] = { "Skinning", "Снятие шкур" },
+  [755] = { "Jewelcrafting", "Ювелирное дело" },
+  [773] = { "Inscription", "Начертание" },
+}
+
+local function PlayerHasRequiredProfessionSkill(skillID, reqRank)
+  if not skillID or skillID <= 0 then return true end
+  local minRank = (type(reqRank) == "number" and reqRank > 0) and reqRank or 1
+  local expectedNames = PROFESSION_SKILL_NAMES[skillID]
+
+  if GetProfessions and GetProfessionInfo then
+    local profs = { GetProfessions() }
+    for _, pIdx in ipairs(profs) do
+      if pIdx then
+        local name, _, rank, _, _, _, profSkillID = GetProfessionInfo(pIdx)
+        if profSkillID == skillID and (rank or 0) >= minRank then
+          return true
+        end
+        if expectedNames and name then
+          for _, expName in ipairs(expectedNames) do
+            if name == expName and (rank or 0) >= minRank then
+              return true
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if GetNumSkillLines and GetSkillLineInfo then
+    for i = 1, GetNumSkillLines() do
+      local skillName, isHeader, _, skillRank = GetSkillLineInfo(i)
+      if not isHeader and skillName and (skillRank or 0) > 0 then
+        if expectedNames then
+          for _, expName in ipairs(expectedNames) do
+            if skillName == expName and (skillRank or 0) >= minRank then
+              return true
+            end
+          end
+        elseif (skillRank or 0) >= minRank then
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+local function IsNpcFriendlyToPlayer(npcID)
+  local fac = DB:GetNpcFaction(npcID)
+  if not fac or fac == "" or fac == "AH" then
+    return true
+  end
+  if playerFaction == "Alliance" then
+    return fac:find("A") ~= nil
+  elseif playerFaction == "Horde" then
+    return fac:find("H") ~= nil
+  end
+  return true
+end
+
+local function GetEffectiveRequiredLevel(q)
+  if type(q.reqLevel) == "number" and q.reqLevel > 0 then
+    return q.reqLevel
+  end
+  if type(q.level) == "number" and q.level > 0 then
+    return math.max(1, q.level - 4)
+  end
+  return 1
+end
+
+local ELITE_OR_GROUP_QUEST_TYPES = {
+  [1] = true, [62] = true, [81] = true, [85] = true, [88] = true, [89] = true,
+}
+
+local function IsQuestEliteOrGroup(q)
+  if type(q.questType) == "number" and ELITE_OR_GROUP_QUEST_TYPES[q.questType] then
+    return true
+  end
+  if type(q.questFlags) == "number" and bit.band(q.questFlags, 4) ~= 0 then
+    return true
+  end
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.questTag) == "string" then
+    local tagLower = string.lower(activeEntry.questTag)
+    if tagLower:find("group") or tagLower:find("elite") or tagLower:find("dungeon") or tagLower:find("raid")
+      or tagLower:find("групп") or tagLower:find("элит") or tagLower:find("подземел") or tagLower:find("рейд") then
+      return true
+    end
+  end
+  return false
+end
+
+local function IsQuestPvP(q)
+  if type(q.questType) == "number" and (q.questType == 2 or q.questType == 41) then
+    return true
+  end
+  if type(q.questFlags) == "number" and bit.band(q.questFlags, 2048) ~= 0 then
+    return true
+  end
+  if type(q.zoneOrSort) == "number" and PVP_SORT_OR_ZONE_IDS[q.zoneOrSort] then
+    return true
+  end
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.questTag) == "string" then
+    local tagLower = string.lower(activeEntry.questTag)
+    if tagLower:find("pvp") or tagLower:find("пвп") or tagLower:find("jcj") then
+      return true
+    end
+  end
+  if type(DB.qdb) == "table" and type(DB.qdb.IsPvPQuest) == "function" then
+    local ok, res = pcall(DB.qdb.IsPvPQuest, q.id)
+    if ok and res then return true end
+  end
+  return false
+end
+
+local function IsQuestSeasonal(q)
+  if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0 then return true end
+  if type(q.zoneOrSort) == "number" and (q.zoneOrSort == -22 or q.zoneOrSort <= -364) then return true end
+  return false
+end
+
+local function IsQuestClassSpecific(q)
+  if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
+    return true
+  end
+  if type(q.zoneOrSort) == "number" and CLASS_QUEST_SORT_IDS[q.zoneOrSort] then
+    return true
+  end
+  return false
+end
+
+local function IsQuestProfession(q)
+  if type(q.zoneOrSort) == "number" and PROFESSION_QUEST_SORT_IDS[q.zoneOrSort] then
+    return true
+  end
+  local rs = q.requiredSkill
+  local skillID = (type(rs) == "table") and rs[1] or rs
+  if type(skillID) == "number" and skillID > 0 and PROFESSION_SKILL_NAMES[skillID] then
+    return true
+  end
+  return false
+end
+
+local function MatchesQuestTypeSettings(q)
+  local isPvp = IsQuestPvP(q)
+  local isElite = IsQuestEliteOrGroup(q)
+  local isGrey = IsQuestGrey(q.level)
+  local isGreen = IsQuestGreen(q.level)
+  local isOrange = IsQuestOrange(q.level)
+  local isRed = IsQuestRed(q.level)
+  local isClass = IsQuestClassSpecific(q)
+  local isProfession = IsQuestProfession(q)
+  local isSeasonal = IsQuestSeasonal(q)
+  local isOther = not isGrey and not isGreen and not isOrange and not isRed
+    and not isElite and not isPvp and not isSeasonal and not isClass and not isProfession
+
+  if isPvp and TheFlowDB.showPvpQuests == false then return false end
+  if isElite and TheFlowDB.showEliteQuests == false then return false end
+  if isGrey and TheFlowDB.showGreyQuests == false then return false end
+  if isGreen and TheFlowDB.showGreenQuests == false then return false end
+  if isOrange and TheFlowDB.showOrangeQuests == false then return false end
+  if isRed and TheFlowDB.showRedQuests == false then return false end
+  if isSeasonal and TheFlowDB.showSeasonalQuests == false then return false end
+  if isClass and TheFlowDB.showClassQuests == false then return false end
+  if isProfession and TheFlowDB.showProfessionQuests == false then return false end
+  if isOther and TheFlowDB.showOtherQuests == false then return false end
+  return true
+end
+
+local function ArePrerequisitesSatisfied(q, allowReturningPreQuests)
+  if type(q.parentQuest) == "number" and q.parentQuest > 0 then
+    if not IsQuestCompleted(q.parentQuest) and not IsQuestActive(q.parentQuest) then
+      return false
+    end
+  end
+
+  if type(q.preQuestSingle) == "table" and #q.preQuestSingle > 0 then
+    local anySatisfied = false
+    for _, preID in ipairs(q.preQuestSingle) do
+      if IsQuestCompleted(preID) then
+        anySatisfied = true
+      elseif IsQuestActive(preID) then
+        if allowReturningPreQuests and IsQuestReadyToTurnIn(preID) then
+          anySatisfied = true
+        else
+          return false
+        end
+      end
+    end
+    if not anySatisfied then
+      return false
+    end
+  end
+
+  if type(q.preQuestGroup) == "table" and #q.preQuestGroup > 0 then
+    for _, preID in ipairs(q.preQuestGroup) do
+      local done = IsQuestCompleted(preID) or (allowReturningPreQuests and IsQuestReadyToTurnIn(preID))
+      if not done then
+        return false
+      end
+    end
+  end
+
+  if type(q.nextQuestInChain) == "number" and q.nextQuestInChain > 0 then
+    if IsQuestCompleted(q.nextQuestInChain) or IsQuestActive(q.nextQuestInChain) then
+      return false
+    end
+  end
+
+  return true
+end
+
+local function IsQuestEligible(q, allowReturningPreQuests)
+  local isActive = IsQuestActive(q.id)
+  local playerLevel = UnitLevel("player") or 1
+  if not isActive then
+    if IsQuestCompleted(q.id) then return false end
+    if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then return false end
+
+    if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
+      local bitMask = CLASS_BITS[playerClass] or 0
+      if bit.band(q.requiredClasses, bitMask) == 0 then return false end
+    end
+    if type(q.requiredRaces) == "number" and q.requiredRaces > 0 then
+      local factionMask = (playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK
+      if bit.band(q.requiredRaces, factionMask) == 0 then return false end
+    end
+  end
+
+  -- Apply settings toggles to quests in ALL states (active, untracked/available, chain)
+  if not MatchesQuestTypeSettings(q) then return false end
+
+  if not isActive then
+    if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
+      return false
+    end
+
+    if type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" and #q.startedBy[1] > 0 then
+      local anyFriendly = false
+      for _, npcID in ipairs(q.startedBy[1]) do
+        if IsNpcFriendlyToPlayer(npcID) then
+          anyFriendly = true
+          break
+        end
+      end
+      if not anyFriendly then
+        return false
+      end
+    end
+
+    local effReq = GetEffectiveRequiredLevel(q)
+    if effReq > playerLevel then
+      return false
+    end
+    if type(q.level) == "number" and q.level >= 60 and (type(q.reqLevel) ~= "number" or q.reqLevel <= 1) and playerLevel < 55 then
+      return false
+    end
+
+    if q.requiredSkill then
+      local reqSkillID = (type(q.requiredSkill) == "table") and q.requiredSkill[1] or q.requiredSkill
+      local reqSkillVal = (type(q.requiredSkill) == "table" and tonumber(q.requiredSkill[2])) or 1
+      if type(reqSkillID) == "number" and reqSkillID > 0 then
+        if not PlayerHasRequiredProfessionSkill(reqSkillID, reqSkillVal) then
+          return false
+        end
+      end
+    end
+  end
+
+  if not isActive and type(q.exclusiveTo) == "table" then
+    for _, exID in ipairs(q.exclusiveTo) do
+      if IsQuestCompleted(exID) or IsQuestActive(exID) then
+        return false
+      end
+    end
+  end
+
+  return true
+end
+
+local function GetQuestStatus(q, allowReturningPreQuests)
+  if IsQuestActive(q.id) then
+    if IsQuestFailed(q.id) then
+      return "Failed"
+    end
+    if IsQuestReadyToTurnIn(q.id) then
+      return "TurnIn"
+    end
+    return "InProgress"
+  end
+  if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
+    return "ChainLocked"
+  end
+  return "Available"
+end
+
+local function ResolveChainInfo(questID, visited)
+  visited = visited or {}
+  if visited[questID] then return 1, questID end
+  visited[questID] = true
+
+  local q = DB:GetQuest(questID)
+  if not q then return 1, questID end
+
+  local parentID = (type(q.preQuestSingle) == "table" and q.preQuestSingle[1])
+    or (type(q.preQuestGroup) == "table" and q.preQuestGroup[1])
+
+  if parentID and not IsQuestCompleted(parentID) then
+    local depth, rootID = ResolveChainInfo(parentID, visited)
+    return depth + 1, rootID
+  end
+
+  return 1, questID
+end
+
+local function HasSpawnInZone(spawns, areaID, uiMapID)
+  if type(spawns) ~= "table" then return false end
+  if areaID and areaID > 0 and type(spawns[areaID]) == "table" and #spawns[areaID] > 0 then
+    return true
+  end
+  if uiMapID and uiMapID > 0 and type(spawns[uiMapID]) == "table" and #spawns[uiMapID] > 0 then
+    return true
+  end
+  return false
+end
+
+local function GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(spawns) ~= "table" then return nil end
+  if areaID and areaID > 0 and type(spawns[areaID]) == "table" and #spawns[areaID] > 0 then
+    return spawns[areaID]
+  end
+  if uiMapID and uiMapID > 0 and type(spawns[uiMapID]) == "table" and #spawns[uiMapID] > 0 then
+    return spawns[uiMapID]
+  end
+  return nil
+end
+
+local function CollectZoneCoords(spawns, areaID, uiMapID, outCoords, maxItems)
+  local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(zoneCoords) ~= "table" then return end
+  if maxItems and #zoneCoords > maxItems then return end
+  for _, coord in ipairs(zoneCoords) do
+    if type(coord) == "table" and coord[1] and coord[2] then
+      local cx, cy = coord[1], coord[2]
+      if cx <= 1.0 and cy <= 1.0 then
+        cx = cx * 100
+        cy = cy * 100
+      end
+      outCoords[#outCoords + 1] = { x = cx, y = cy }
+    end
+  end
+end
+
+local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentBest, currentCoord)
+  local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
+  if type(zoneCoords) ~= "table" then
+    return currentBest, currentCoord
+  end
+  local best = currentBest
+  local bestPt = currentCoord
+  for _, coord in ipairs(zoneCoords) do
+    if type(coord) == "table" and coord[1] and coord[2] then
+      local cx, cy = coord[1], coord[2]
+      if cx <= 1.0 and cy <= 1.0 then
+        cx = cx * 100
+        cy = cy * 100
+      end
+      if not bestPt then
+        bestPt = { x = cx, y = cy }
+      end
+      if px and py then
+        local dx = cx - px
+        local dy = cy - py
+        local d = math.sqrt(dx * dx + dy * dy)
+        if d < best then
+          best = d
+          bestPt = { x = cx, y = cy }
+        end
+      end
+    end
+  end
+  return best, bestPt
+end
+
+local function FormatBlizzardMonsterLine(name, count)
+  if type(count) == "number" and count > 0 then
+    if type(QUEST_MONSTERS_KILLED) == "string" then
+      local ok, formatted = pcall(string.format, QUEST_MONSTERS_KILLED, name, 0, count)
+      if ok and formatted then return formatted end
+    end
+    return string.format("%s: 0/%d", name, count)
+  end
+  return name
+end
+
+local function FormatBlizzardItemLine(name, count)
+  if type(count) == "number" and count > 0 then
+    if type(QUEST_OBJECTS_FOUND) == "string" then
+      local ok, formatted = pcall(string.format, QUEST_OBJECTS_FOUND, name, 0, count)
+      if ok and formatted then return formatted end
+    end
+    return string.format("%s: 0/%d", name, count)
+  end
+  return name
+end
+
+-- Returns up to the mobs that drop the item, preferring in-zone spawns,
+-- preserving drop priority / frequency order when available.
+local function GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+  if not itemID then return {} end
+  local droppers = DB:GetItemDropNpcs(itemID)
+  if type(droppers) ~= "table" or #droppers == 0 then
+    return {}
+  end
+
+  local inZone, fallback = {}, {}
+  local seenName = {}
+  for idx, npcEntry in ipairs(droppers) do
+    local idVal = type(npcEntry) == "table" and npcEntry[1] or npcEntry
+    local dropWeight = (type(npcEntry) == "table" and tonumber(npcEntry[2])) or (1000 - idx)
+    local name = DB:GetNpcName(idVal)
+    if name and name ~= "" and not name:match("^NPC #%d+$") and not seenName[name] then
+      seenName[name] = true
+      local spawns = DB:GetNpcSpawns(idVal)
+      local entry = { id = idVal, name = name, weight = dropWeight, order = idx }
+      if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+        inZone[#inZone + 1] = entry
+      else
+        fallback[#fallback + 1] = entry
+      end
+    end
+  end
+
+  local list = (#inZone > 0) and inZone or fallback
+  table.sort(list, function(a, b)
+    if a.weight ~= b.weight then
+      return a.weight > b.weight
+    end
+    return (a.order or 0) < (b.order or 0)
+  end)
+  return list
+end
+
+local function BuildQuestDropSources(q, areaID, uiMapID)
+  local out = {}
+  local seenItemIDs = {}
+  local obj = q and q.objectives
+  if type(obj) == "table" and type(obj[3]) == "table" then
+    for _, item in ipairs(obj[3]) do
+      local itemID = type(item) == "table" and item[1]
+      if itemID then
+        seenItemIDs[itemID] = true
+        local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+        local names, sourceEntries = {}, {}
+        for i = 1, math.min(#mobs, 3) do
+          names[#names + 1] = mobs[i].name
+          sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
+        end
+        if #names > 0 then
+          local itemName = (item[2] and item[2] ~= "") and item[2] or DB:GetItemName(itemID)
+          out[#out + 1] = {
+            item = itemName,
+            sources = table.concat(names, ", "),
+            sourceEntries = sourceEntries,
+          }
+        end
+      end
+    end
+  end
+
+  -- Include collectible / transformable source items (e.g., quest 76160)
+  local function addSourceItem(itemID)
+    if type(itemID) ~= "number" or itemID <= 0 or seenItemIDs[itemID] then return end
+    seenItemIDs[itemID] = true
+    local itemName = DB:GetItemName(itemID)
+    if not itemName or itemName == "" or itemName:match("^Item #%d+$") then return end
+
+    local names, sourceEntries = {}, {}
+    local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+    for i = 1, math.min(#mobs, 3) do
+      names[#names + 1] = mobs[i].name
+      sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
+    end
+
+    if #names < 3 then
+      local objDroppers = DB:GetItemObjectDrops(itemID)
+      if type(objDroppers) == "table" then
+        for _, objEntry in ipairs(objDroppers) do
+          if #names >= 3 then break end
+          local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+          if objID then
+            local objName = DB:GetObjectName(objID)
+            if objName and objName ~= "" and not objName:match("^Object #%d+$") then
+              names[#names + 1] = objName
+              sourceEntries[#sourceEntries + 1] = { id = objID, name = objName }
+            end
+          end
+        end
+      end
+    end
+
+    out[#out + 1] = {
+      item = itemName,
+      sources = table.concat(names, ", "),
+      sourceEntries = sourceEntries,
+      isSourceItem = true,
+    }
+  end
+
+  if q and type(q.requiredSourceItems) == "table" then
+    for _, itemEntry in ipairs(q.requiredSourceItems) do
+      local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
+      addSourceItem(srcID)
+    end
+  end
+
+  if q and type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
+    addSourceItem(q.sourceItemId)
+  end
+
+  return out
+end
+
+local function ResolveQuestStarterLabel(q, areaID, uiMapID)
+  if not q or type(q.startedBy) ~= "table" then return nil end
+
+  local labels = {}
+  local seen = {}
+  local function addUnique(lbl)
+    if lbl and lbl ~= "" and not seen[lbl] then
+      seen[lbl] = true
+      labels[#labels + 1] = lbl
+    end
+  end
+
+  if type(q.startedBy[1]) == "table" and #q.startedBy[1] > 0 then
+    local inZone, fallback = {}, {}
+    for _, npcID in ipairs(q.startedBy[1]) do
+      local name = DB:GetNpcName(npcID)
+      if name and name ~= "" and not name:match("^NPC #%d+$") then
+        local spawns = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.startedBy[2]) == "table" and #q.startedBy[2] > 0 then
+    local inZone, fallback = {}, {}
+    for _, objID in ipairs(q.startedBy[2]) do
+      local name = DB:GetObjectName(objID)
+      if name and name ~= "" and not name:match("^Object #%d+$") then
+        local spawns = DB:GetObjectSpawns(objID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.startedBy[3]) == "table" and #q.startedBy[3] > 0 then
+    for _, itemID in ipairs(q.startedBy[3]) do
+      local itemName = DB:GetItemName(itemID)
+      local mobs = GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
+      local sourceNames = {}
+      for i = 1, math.min(#mobs, 3) do
+        sourceNames[#sourceNames + 1] = mobs[i].name
+      end
+      if #sourceNames > 0 then
+        if itemName and itemName ~= "" and not itemName:match("^Item #%d+$") then
+          addUnique(string.format("%s\n%s %s", itemName, L.DROPS_FROM, table.concat(sourceNames, ", ")))
+        else
+          addUnique(string.format("%s %s", L.DROPS_FROM, table.concat(sourceNames, ", ")))
+        end
+      elseif itemName and itemName ~= "" and not itemName:match("^Item #%d+$") then
+        addUnique(itemName)
+      end
+    end
+  end
+
+  if #labels > 0 then
+    return table.concat(labels, ", ")
+  end
+  return nil
+end
+
+local function ResolveQuestFinisherLabel(q, areaID, uiMapID)
+  if not q or type(q.finishedBy) ~= "table" then return nil end
+
+  local labels = {}
+  local seen = {}
+  local function addUnique(lbl)
+    if lbl and lbl ~= "" and not seen[lbl] then
+      seen[lbl] = true
+      labels[#labels + 1] = lbl
+    end
+  end
+
+  if type(q.finishedBy[1]) == "table" and #q.finishedBy[1] > 0 then
+    local inZone, fallback = {}, {}
+    for _, npcID in ipairs(q.finishedBy[1]) do
+      local name = DB:GetNpcName(npcID)
+      if name and name ~= "" and not name:match("^NPC #%d+$") then
+        local spawns = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if type(q.finishedBy[2]) == "table" and #q.finishedBy[2] > 0 then
+    local inZone, fallback = {}, {}
+    for _, objID in ipairs(q.finishedBy[2]) do
+      local name = DB:GetObjectName(objID)
+      if name and name ~= "" and not name:match("^Object #%d+$") then
+        local spawns = DB:GetObjectSpawns(objID)
+        if HasSpawnInZone(spawns, areaID or 0, uiMapID) then
+          inZone[#inZone + 1] = name
+        else
+          fallback[#fallback + 1] = name
+        end
+      end
+    end
+    local chosen = (#inZone > 0) and inZone or fallback
+    for _, n in ipairs(chosen) do
+      addUnique(n)
+    end
+  end
+
+  if #labels > 0 then
+    return table.concat(labels, ", ")
+  end
+  return nil
+end
+
+local function BuildFullObjectivesLines(q)
+  local activeEntry = activeQuestMap[q.id]
+  if activeEntry and type(activeEntry.liveObjectives) == "table" and #activeEntry.liveObjectives > 0 then
+    local lines = {}
+    local existingLower = {}
+    for _, item in ipairs(activeEntry.liveObjectives) do
+      lines[#lines + 1] = {
+        text = item.text,
+        done = item.done,
+      }
+      if type(item.text) == "string" then
+        existingLower[#existingLower + 1] = string.lower(item.text)
+      end
+    end
+    -- Also include dropped/collected items from QuestieDB obj[3] that are not already listed in live objectives
+    local obj = q and q.objectives
+    if type(obj) == "table" and type(obj[3]) == "table" then
+      for _, it in ipairs(obj[3]) do
+        if type(it) == "table" and it[1] then
+          local itemID = it[1]
+          local label = (it[2] and it[2] ~= "") and it[2] or DB:GetItemName(itemID)
+          if label and label ~= "" and not label:match("^Item #%d+$") then
+            local labelLower = string.lower(label)
+            local alreadyListed = false
+            for _, ex in ipairs(existingLower) do
+              if ex:find(labelLower, 1, true) then
+                alreadyListed = true
+                break
+              end
+            end
+            if not alreadyListed then
+              local count = tonumber(it[3]) or 0
+              lines[#lines + 1] = {
+                text = FormatBlizzardItemLine(label, count),
+                done = false,
+              }
+              existingLower[#existingLower + 1] = labelLower
+            end
+          end
+        end
+      end
+    end
+    return lines
+  end
+
+  local lines = {}
+  local obj = q.objectives
+  if type(obj) == "table" then
+    if type(obj[1]) == "table" then
+      for _, creature in ipairs(obj[1]) do
+        if type(creature) == "table" and creature[1] then
+          local label = (creature[2] and creature[2] ~= "") and creature[2] or DB:GetNpcName(creature[1])
+          local count = tonumber(creature[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardMonsterLine(label, count), done = false }
+        end
+      end
+    end
+    if type(obj[2]) == "table" then
+      for _, gameObj in ipairs(obj[2]) do
+        if type(gameObj) == "table" and gameObj[1] then
+          local label = (gameObj[2] and gameObj[2] ~= "") and gameObj[2] or DB:GetObjectName(gameObj[1])
+          local count = tonumber(gameObj[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardItemLine(label, count), done = false }
+        end
+      end
+    end
+    if type(obj[3]) == "table" then
+      for _, item in ipairs(obj[3]) do
+        if type(item) == "table" and item[1] then
+          local label = (item[2] and item[2] ~= "") and item[2] or DB:GetItemName(item[1])
+          local count = tonumber(item[3]) or 0
+          lines[#lines + 1] = { text = FormatBlizzardItemLine(label, count), done = false }
+        end
+      end
+    end
+  end
+
+  if #lines == 0 and type(q.objectivesText) == "table" then
+    for _, txt in ipairs(q.objectivesText) do
+      if type(txt) == "string" and txt ~= "" then
+        lines[#lines + 1] = { text = txt, done = false }
+      end
+    end
+  end
+
+  if #lines == 0 then
+    lines[#lines + 1] = { text = L_COMPLETE_OBJ, done = false }
+  end
+
+  return lines
+end
+
+local function BuildQuestObjectivesList(q, status)
+  if status == "TurnIn" or status == "Available" or status == "ChainLocked" then
+    return {}
+  end
+  return BuildFullObjectivesLines(q)
+end
+
+local zoneQuestCache = {}
+
+local questMobSetCache = {}
+-- Collect area coordinates for unavailable-yet (chain-locked) quests of a chain
+local function CollectChainLockedCoords(q, areaID, uiMapID)
+  local coords = {}
+  if not q then return coords end
+  if type(q.startedBy) == "table" then
+    for _, npcID in ipairs(q.startedBy[1] or {}) do
+      local sp = DB:GetNpcSpawns(npcID)
+      if HasSpawnInZone(sp, areaID, uiMapID) then
+        CollectZoneCoords(sp, areaID, uiMapID, coords)
+      end
+    end
+  end
+  if type(q.objectives) == "table" and type(q.objectives[1]) == "table" then
+    for _, creature in ipairs(q.objectives[1]) do
+      local npcID = type(creature) == "table" and creature[1]
+      if npcID then
+        local sp = DB:GetNpcSpawns(npcID)
+        if HasSpawnInZone(sp, areaID, uiMapID) then CollectZoneCoords(sp, areaID, uiMapID, coords) end
+      end
+    end
+  end
+  return coords
+end
+
+local function GetQuestMobSet(q)
+  local cached = questMobSetCache[q.id]
+  if cached then return cached end
+  local set = {}
+  local obj = q.objectives
+  if type(obj) == "table" then
+    if type(obj[1]) == "table" then
+      for _, creature in ipairs(obj[1]) do
+        if type(creature) == "table" and creature[1] then set[creature[1]] = true end
+      end
+    end
+    if type(obj[3]) == "table" then
+      for _, item in ipairs(obj[3]) do
+        local itemID = type(item) == "table" and item[1]
+        if itemID then
+          local droppers = DB:GetItemDropNpcs(itemID)
+          if type(droppers) == "table" then
+            for _, npcID in ipairs(droppers) do
+              local idVal = type(npcID) == "table" and npcID[1] or npcID
+              if idVal then set[idVal] = true end
+            end
+          end
+        end
+      end
+    end
+  end
+  questMobSetCache[q.id] = set
+  return set
+end
+
+local laterChainMobsCache = {}
+local function GetLaterChainMobs(q)
+  local cached = laterChainMobsCache[q.id]
+  if cached then return cached end
+  local out, seen, steps = {}, { [q.id] = true }, 0
+  local nextID = q.nextQuestInChain
+  while type(nextID) == "number" and nextID > 0 and not seen[nextID] and steps < 30 do
+    seen[nextID] = true
+    steps = steps + 1
+    local nq = DB:GetQuest(nextID)
+    if not nq then break end
+    for mobID in pairs(GetQuestMobSet(nq)) do out[mobID] = true end
+    nextID = nq.nextQuestInChain
+  end
+  laterChainMobsCache[q.id] = out
+  return out
+end
+
+local function CollectUnmetPrereqIDs(q, visited, outIDs, depth)
+  visited = visited or {}
+  outIDs = outIDs or {}
+  depth = depth or 1
+  if not q or not q.id or visited[q.id] or depth > 12 then return outIDs end
+  visited[q.id] = true
+
+  local candidates = {}
+  if type(q.parentQuest) == "number" and q.parentQuest > 0 then
+    candidates[#candidates + 1] = q.parentQuest
+  end
+  if type(q.preQuestSingle) == "table" then
+    for _, pid in ipairs(q.preQuestSingle) do
+      if type(pid) == "number" and pid > 0 then candidates[#candidates + 1] = pid end
+    end
+  end
+  if type(q.preQuestGroup) == "table" then
+    for _, pid in ipairs(q.preQuestGroup) do
+      if type(pid) == "number" and pid > 0 then candidates[#candidates + 1] = pid end
+    end
+  end
+
+  for _, pid in ipairs(candidates) do
+    if not IsQuestCompleted(pid) then
+      local pq = DB:GetQuest(pid)
+      if pq then
+        CollectUnmetPrereqIDs(pq, visited, outIDs, depth + 1)
+        outIDs[#outIDs + 1] = pid
+      end
+    end
+  end
+  return outIDs
+end
+
+function Flow:ClearZoneCache()
+  wipe(zoneQuestCache)
+end
+
+local function BuildGroupKey(members)
+  local ids = {}
+  for _, qe in ipairs(members) do
+    if qe.questID then
+      ids[#ids + 1] = tonumber(qe.questID)
+    end
+  end
+  table.sort(ids)
+  return "G:" .. table.concat(ids, "_")
+end
+
+function Flow:IsCardPassive(cardKey)
+  if not cardKey or type(TheFlowDB.inactiveCards) ~= "table" then return false end
+  return TheFlowDB.inactiveCards[cardKey] and true or false
+end
+
+function Flow:ToggleCardPassive(cardKey)
+  if not cardKey then return end
+  TheFlowDB.inactiveCards = TheFlowDB.inactiveCards or {}
+  if TheFlowDB.inactiveCards[cardKey] then
+    TheFlowDB.inactiveCards[cardKey] = nil
+  else
+    TheFlowDB.inactiveCards[cardKey] = true
+  end
+  self:Refresh(false, false)
+end
+
+function Flow:RebuildIgnoredQuestIndex()
+  local ignoredQuestIDs = {}
+  for key, record in pairs(TheFlowDB.ignoredCards or {}) do
+    local questID = type(key) == "string" and tonumber(key:match("^Q:(%d+)$"))
+    if questID then
+      ignoredQuestIDs[questID] = true
+    end
+    local quests = type(record) == "table" and record.orderedQuests
+    if type(quests) == "table" then
+      for _, q in ipairs(quests) do
+        if type(q) == "table" and type(q.questID) == "number" then
+          ignoredQuestIDs[q.questID] = true
+        end
+      end
+    end
+  end
+  self.ignoredQuestIDs = ignoredQuestIDs
+end
+
+function Flow:IsQuestIgnored(questID)
+  return self.ignoredQuestIDs and self.ignoredQuestIDs[questID] == true or false
+end
+
+function Flow:IgnoreQuest(q)
+  if not q or not q.questID then return end
+  TheFlowDB.ignoredCards = TheFlowDB.ignoredCards or {}
+  local key = "Q:" .. tostring(q.questID)
+  TheFlowDB.ignoredCards[key] = {
+    cardKey = key,
+    character = GetCurrentCharacterKey(),
+    timestamp = time and time() or 0,
+    zoneName = q.zoneName or "",
+    orderedQuests = {{
+      questID = q.questID,
+      name = q.name,
+      level = q.level,
+      status = q.status,
+      starterLabel = q.starterLabel,
+      finisherLabel = q.finisherLabel,
+      objectives = q.objectives,
+      fullObjectives = q.fullObjectives,
+      dropSources = q.dropSources,
+      uiMapID = q.uiMapID,
+      zoneName = q.zoneName,
+      isNearbyZone = q.isNearbyZone,
+    }},
+  }
+  self:Refresh(false, false)
+end
+
+function Flow:UnignoreQuest(questID)
+  if not questID or type(TheFlowDB.ignoredCards) ~= "table" then return end
+  for key, record in pairs(TheFlowDB.ignoredCards) do
+    if key == "Q:" .. tostring(questID) then
+      TheFlowDB.ignoredCards[key] = nil
+    end
+    if type(record) == "table" and type(record.orderedQuests) == "table" then
+      for i = #record.orderedQuests, 1, -1 do
+        local ignoredQuest = record.orderedQuests[i]
+        if type(ignoredQuest) == "table" and ignoredQuest.questID == questID then
+          table.remove(record.orderedQuests, i)
+        end
+      end
+      if #record.orderedQuests == 0 then
+        TheFlowDB.ignoredCards[key] = nil
+      end
+    end
+  end
+  self:Refresh(false, false)
+end
+
+local function FilterIgnoredQuests(card)
+  local visibleQuests = {}
+  for _, q in ipairs(card.orderedQuests or {}) do
+    if not Flow:IsQuestIgnored(q.questID) then
+      visibleQuests[#visibleQuests + 1] = q
+    end
+  end
+  if #visibleQuests == 0 then return false end
+  card.orderedQuests = visibleQuests
+  card.members = visibleQuests
+  card.primaryQuest = visibleQuests[1]
+  return true
+end
+
+function Flow:PersistCustomOrderFromCards(cards)
+  if type(cards) ~= "table" then return end
+  TheFlowDB.customCardOrder = {}
+  for idx, c in ipairs(cards) do
+    if c.cardKey then
+      TheFlowDB.customCardOrder[c.cardKey] = idx
+    end
+  end
+end
+
+local STATUS_SORT_ORDER = {
+  TurnIn = 1,
+  Failed = 2,
+  InProgress = 3,
+  Available = 4,
+  ChainLocked = 5,
+}
+
+local function SharesAnyKey(setA, setB)
+  if not setA or not setB then return false end
+  for k in pairs(setA) do
+    if setB[k] then
+      return true
+    end
+  end
+  return false
+end
+
+function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneName, px, py, allIDs, isNearbyZone, hopDistance, zoneTierPriority)
+  local function AddItemSourceSpawns(itemID, status, killMobs, mapCoords, dist, bestCoord)
+    local found = false
+    if type(itemID) ~= "number" or itemID <= 0 then
+      return found, dist, bestCoord
+    end
+
+    local droppers = DB:GetItemDropNpcs(itemID)
+    if type(droppers) == "table" then
+      for _, npcEntry in ipairs(droppers) do
+        local idVal = type(npcEntry) == "table" and npcEntry[1] or npcEntry
+        if idVal then
+          killMobs[idVal] = true
+          local spawns = DB:GetNpcSpawns(idVal)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            found = true
+            if status == "InProgress" or dist >= 999 then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+            end
+            if status == "InProgress" then
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+    end
+
+    local objDroppers = DB:GetItemObjectDrops(itemID)
+    if type(objDroppers) == "table" then
+      for _, objEntry in ipairs(objDroppers) do
+        local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+        if objID then
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            found = true
+            if status == "InProgress" or dist >= 999 then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+            end
+            if status == "InProgress" then
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+    end
+
+    return found, dist, bestCoord
+  end
+
+  local function AnalyzeQuestForTargetZone(q, status)
+    local killMobs = {}
+    local giverAcceptorNpcs = {}
+    local mapCoords = {}
+    local dist = 999
+    local bestCoord = nil
+    local zoneMatchesSort = (targetAreaID > 0 and q.zoneOrSort == targetAreaID)
+      or (targetUiMapID and q.zoneOrSort == targetUiMapID)
+    local hasStarterInZone = false
+    local hasObjectiveInZone = false
+    local hasFinisherInZone = false
+    local obj = q.objectives
+    if type(q.startedBy) == "table" then
+      if type(q.startedBy[1]) == "table" then
+        for _, npcID in ipairs(q.startedBy[1]) do
+          giverAcceptorNpcs["N:" .. npcID] = true
+          local spawns = DB:GetNpcSpawns(npcID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasStarterInZone = true
+            if status == "Available" or status == "ChainLocked" or status == "Failed" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.startedBy[2]) == "table" then
+        for _, objID in ipairs(q.startedBy[2]) do
+          giverAcceptorNpcs["O:" .. objID] = true
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasStarterInZone = true
+            if status == "Available" or status == "ChainLocked" or status == "Failed" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.startedBy[3]) == "table" then
+        for _, itemID in ipairs(q.startedBy[3]) do
+          local itemDropMobs = DB:GetItemDropNpcs(itemID)
+          if type(itemDropMobs) == "table" then
+            for _, npcID in ipairs(itemDropMobs) do
+              local idVal = type(npcID) == "table" and npcID[1] or npcID
+              killMobs[idVal] = true
+              local spawns = DB:GetNpcSpawns(idVal)
+              if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                hasStarterInZone = true
+                if status == "Available" or status == "ChainLocked" or status == "Failed" then
+                  dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                end
+              end
+            end
+          end
+          local itemDropObjs = DB:GetItemObjectDrops(itemID)
+          if type(itemDropObjs) == "table" then
+            for _, objID in ipairs(itemDropObjs) do
+              local spawns = DB:GetObjectSpawns(objID)
+              if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                hasStarterInZone = true
+                if status == "Available" or status == "ChainLocked" or status == "Failed" then
+                  dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    if type(q.finishedBy) == "table" then
+      if type(q.finishedBy[1]) == "table" then
+        for _, npcID in ipairs(q.finishedBy[1]) do
+          giverAcceptorNpcs["N:" .. npcID] = true
+          local spawns = DB:GetNpcSpawns(npcID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasFinisherInZone = true
+            if status == "TurnIn" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+      if type(q.finishedBy[2]) == "table" then
+        for _, objID in ipairs(q.finishedBy[2]) do
+          giverAcceptorNpcs["O:" .. objID] = true
+          local spawns = DB:GetObjectSpawns(objID)
+          if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+            hasFinisherInZone = true
+            if status == "TurnIn" then
+              dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+            end
+          end
+        end
+      end
+    end
+
+    if type(obj) == "table" then
+      if type(obj[1]) == "table" then
+        for _, creature in ipairs(obj[1]) do
+          local npcID = type(creature) == "table" and creature[1]
+          if npcID then
+            killMobs[npcID] = true
+            local spawns = DB:GetNpcSpawns(npcID)
+            if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+              hasObjectiveInZone = true
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+              end
+            end
+          end
+        end
+      end
+
+      if type(obj[2]) == "table" then
+        for _, gameObj in ipairs(obj[2]) do
+          local objID = type(gameObj) == "table" and gameObj[1]
+          if objID then
+            local spawns = DB:GetObjectSpawns(objID)
+            if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+              hasObjectiveInZone = true
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+              end
+            end
+          end
+        end
+      end
+
+      if type(obj[3]) == "table" then
+        for _, item in ipairs(obj[3]) do
+          local itemID = type(item) == "table" and item[1]
+          if itemID then
+            local droppers = DB:GetItemDropNpcs(itemID)
+            if type(droppers) == "table" then
+              for _, npcID in ipairs(droppers) do
+                local idVal = type(npcID) == "table" and npcID[1] or npcID
+                killMobs[idVal] = true
+                local spawns = DB:GetNpcSpawns(idVal)
+                if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                  hasObjectiveInZone = true
+                  if status == "InProgress" or dist >= 999 then
+                    dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  end
+                  if status == "InProgress" then
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                  end
+                end
+              end
+            end
+            local objDroppers = DB:GetItemObjectDrops(itemID)
+            if type(objDroppers) == "table" then
+              for _, objID in ipairs(objDroppers) do
+                local spawns = DB:GetObjectSpawns(objID)
+                if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
+                  hasObjectiveInZone = true
+                  if status == "InProgress" or dist >= 999 then
+                    dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+                  end
+                  if status == "InProgress" then
+                    CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    -- Collectible / transformable source items (e.g., quest 76160)
+    if type(q.requiredSourceItems) == "table" then
+      for _, itemEntry in ipairs(q.requiredSourceItems) do
+        local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
+        local found, nd, nb = AddItemSourceSpawns(srcID, status, killMobs, mapCoords, dist, bestCoord)
+        if found then hasObjectiveInZone = true end
+        dist, bestCoord = nd, nb
+      end
+    end
+
+    if type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
+      local found, nd, nb = AddItemSourceSpawns(q.sourceItemId, status, killMobs, mapCoords, dist, bestCoord)
+      if found then hasObjectiveInZone = true end
+      dist, bestCoord = nd, nb
+    end
+
+    -- Extra objectives (explicit coordinates)
+    if type(q.extraObjectives) == "table" then
+      for _, extra in ipairs(q.extraObjectives) do
+        if type(extra) == "table" and type(extra[1]) == "table" then
+          for zoneID, coords in pairs(extra[1]) do
+            if (zoneID == targetAreaID or zoneID == targetUiMapID) and type(coords) == "table" then
+              hasObjectiveInZone = true
+              local fakeSpawns = { [zoneID] = coords }
+              if status == "InProgress" or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              end
+              if status == "InProgress" then
+                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords)
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local hasNoCoords = (#mapCoords == 0 and bestCoord == nil and dist >= 999)
+    local isNoCoordZoneMatch = hasNoCoords and zoneMatchesSort
+
+    local relevantHere = false
+    if status == "Available" then
+      relevantHere = hasStarterInZone or isNoCoordZoneMatch
+    elseif status == "InProgress" or status == "Failed" then
+      relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
+    elseif status == "TurnIn" then
+      relevantHere = hasFinisherInZone or hasObjectiveInZone or isNoCoordZoneMatch
+    elseif status == "ChainLocked" then
+      relevantHere = false
+    end
+
+    if not relevantHere then
+      return false, killMobs, giverAcceptorNpcs, 999, mapCoords, nil
+    end
+
+    if dist >= 999 then dist = 100 end
+    return true, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord
+  end
+
+  local function IsQuestRelevantForTargetZone(q)
+    local status = GetQuestStatus(q, true)
+    if status == "ChainLocked" then
+      status = "Available"
+    end
+    return AnalyzeQuestForTargetZone(q, status)
+  end
+
+  local cacheKey = tostring(targetAreaID or 0) .. ":" .. tostring(targetUiMapID or 0)
+  local cachedCandidateIDs = zoneQuestCache[cacheKey]
+
+  if not cachedCandidateIDs or #cachedCandidateIDs == 0 then
+    cachedCandidateIDs = {}
+    for _, questID in ipairs(allIDs) do
+      local q = DB:GetQuest(questID)
+      if q then
+        local zoneMatch = (targetAreaID > 0 and q.zoneOrSort == targetAreaID)
+          or (targetUiMapID and q.zoneOrSort == targetUiMapID)
+        if not zoneMatch then
+          local okA = AnalyzeQuestForTargetZone(q, "Available")
+          local okB = AnalyzeQuestForTargetZone(q, "InProgress")
+          local okC = AnalyzeQuestForTargetZone(q, "TurnIn")
+          zoneMatch = okA or okB or okC
+        end
+        if zoneMatch then
+          cachedCandidateIDs[#cachedCandidateIDs + 1] = questID
+        end
+      end
+    end
+    if #allIDs > 0 and #cachedCandidateIDs > 0 then
+      zoneQuestCache[cacheKey] = cachedCandidateIDs
+    end
+  end
+
+  local candidateIDs, seenCandidateIDs = {}, {}
+  for _, questID in ipairs(cachedCandidateIDs) do
+    candidateIDs[#candidateIDs + 1] = questID
+    seenCandidateIDs[questID] = true
+  end
+  for questID in pairs(activeQuestMap) do
+    if not seenCandidateIDs[questID] then
+      candidateIDs[#candidateIDs + 1] = questID
+      seenCandidateIDs[questID] = true
+    end
+  end
+
+  local eligibleList = {}
+  local eligibleByID = {}
+  local finisherNpcToReturnQuests = {}
+
+  local function RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord)
+    local chainStep, chainRootID = ResolveChainInfo(q.id)
+
+    if status == "TurnIn" and type(q.finishedBy) == "table" and type(q.finishedBy[1]) == "table" then
+      for _, npcID in ipairs(q.finishedBy[1]) do
+        finisherNpcToReturnQuests[npcID] = finisherNpcToReturnQuests[npcID] or {}
+        finisherNpcToReturnQuests[npcID][#finisherNpcToReturnQuests[npcID] + 1] = q.id
+      end
+    end
+
+    local giverKeys, takerKeys = {}, {}
+    if type(q.startedBy) == "table" then
+      for _, id in ipairs(q.startedBy[1] or {}) do giverKeys["N:" .. id] = true end
+      for _, id in ipairs(q.startedBy[2] or {}) do giverKeys["O:" .. id] = true end
+    end
+    if type(q.finishedBy) == "table" then
+      for _, id in ipairs(q.finishedBy[1] or {}) do takerKeys["N:" .. id] = true end
+      for _, id in ipairs(q.finishedBy[2] or {}) do takerKeys["O:" .. id] = true end
+    end
+
+    local entry = {
+      giverKeys = giverKeys,
+      takerKeys = takerKeys,
+      questID = q.id,
+      questData = q,
+      name = q.name,
+      level = q.level,
+      status = status,
+      killMobs = killMobs,
+      laterChainMobs = GetLaterChainMobs(q),
+      chainMobs = (function()
+        local set = {}
+        for id in pairs(killMobs) do set[id] = true end
+        for id in pairs(GetLaterChainMobs(q)) do set[id] = true end
+        return set
+      end)(),
+      giverAcceptorNpcs = giverAcceptorNpcs,
+      starterLabel = ResolveQuestStarterLabel(q, targetAreaID, targetUiMapID),
+      finisherLabel = ResolveQuestFinisherLabel(q, targetAreaID, targetUiMapID),
+      objectives = BuildQuestObjectivesList(q, status),
+      dropSources = BuildQuestDropSources(q, targetAreaID, targetUiMapID),
+      fullObjectives = BuildFullObjectivesLines(q),
+      dist = dist,
+      bestCoord = bestCoord or (mapCoords and mapCoords[1]),
+      chainStep = chainStep,
+      chainRootID = chainRootID,
+      uiMapID = targetUiMapID,
+      zoneName = targetZoneName,
+      isNearbyZone = isNearbyZone and true or false,
+      hopDistance = hopDistance or 0,
+      zoneTierPriority = zoneTierPriority or 1,
+      mapCoords = mapCoords or {},
+    }
+    eligibleByID[q.id] = entry
+    eligibleList[#eligibleList + 1] = entry
+  end
+
+  for _, questID in ipairs(candidateIDs) do
+    local q = DB:GetQuest(questID)
+    if q and IsQuestEligible(q, false) then
+      local status = GetQuestStatus(q, false)
+      if status ~= "ChainLocked" then
+        local relevantHere, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord = AnalyzeQuestForTargetZone(q, status)
+        if relevantHere then
+          RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord)
+        end
+      end
+    end
+  end
+
+  if next(finisherNpcToReturnQuests) ~= nil then
+    local questsByStarterNpc = DB:GetQuestIDsByStarterNpc()
+    local relatedQuestIDs, seenRelatedQuestIDs = {}, {}
+    for npcID in pairs(finisherNpcToReturnQuests) do
+      for _, questID in ipairs(questsByStarterNpc[npcID] or {}) do
+        if not seenRelatedQuestIDs[questID] then
+          seenRelatedQuestIDs[questID] = true
+          relatedQuestIDs[#relatedQuestIDs + 1] = questID
+        end
+      end
+    end
+    for _, questID in ipairs(relatedQuestIDs) do
+      if not eligibleByID[questID] then
+        local q = DB:GetQuest(questID)
+        if q and IsQuestEligible(q, true) then
+          local status = GetQuestStatus(q, true)
+          if status == "Available" then
+            local relevantHere, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord = AnalyzeQuestForTargetZone(q, status)
+            if relevantHere then
+              RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord)
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local n = #eligibleList
+  local groups = {}
+  local assigned = {}
+
+  local function CreateGroupFromIndices(indices, prio, categoryTag)
+    local members = {}
+    local minDist = 999
+    local routePoint = nil
+    for _, idx in ipairs(indices) do
+      local qEntry = eligibleList[idx]
+      members[#members + 1] = qEntry
+      if qEntry.dist < minDist then
+        minDist = qEntry.dist
+        if qEntry.bestCoord then
+          routePoint = qEntry.bestCoord
+        end
+      elseif not routePoint and qEntry.bestCoord then
+        routePoint = qEntry.bestCoord
+      end
+    end
+
+    if categoryTag == "M" then
+      local addedQuestIDs = {}
+      for _, m in ipairs(members) do
+        addedQuestIDs[m.questID] = true
+      end
+
+      local function MakeStepEntry(sq, isPrereq, stepIdx, rootID)
+        if not MatchesQuestTypeSettings(sq) or not IsQuestRelevantForTargetZone(sq) then return nil end
+        local st = GetQuestStatus(sq, true)
+        if not IsQuestActive(sq.id) and not ArePrerequisitesSatisfied(sq, true) then
+          st = "ChainLocked"
+        end
+        local sKillMobs = GetQuestMobSet(sq)
+        local lockedCoords = {}
+        if st == "ChainLocked" then
+          lockedCoords = CollectChainLockedCoords(sq, targetAreaID, targetUiMapID)
+        end
+        return {
+          questID = sq.id,
+          questData = sq,
+          name = sq.name,
+          level = sq.level,
+          status = st,
+          isChainPreview = (st == "ChainLocked"),
+          isPrereqStep = isPrereq and true or false,
+          killMobs = sKillMobs,
+          giverKeys = {},
+          takerKeys = {},
+          chainMobs = sKillMobs,
+          laterChainMobs = GetLaterChainMobs(sq),
+          starterLabel = ResolveQuestStarterLabel(sq, targetAreaID, targetUiMapID),
+          finisherLabel = ResolveQuestFinisherLabel(sq, targetAreaID, targetUiMapID),
+          objectives = BuildQuestObjectivesList(sq, st),
+          fullObjectives = BuildFullObjectivesLines(sq),
+          dropSources = BuildQuestDropSources(sq, targetAreaID, targetUiMapID),
+          dist = 999,
+          chainStep = stepIdx or 1,
+          chainRootID = rootID or sq.id,
+          uiMapID = targetUiMapID,
+          zoneName = targetZoneName,
+          isNearbyZone = isNearbyZone and true or false,
+          hopDistance = hopDistance or 0,
+          zoneTierPriority = zoneTierPriority or 1,
+          mapCoords = {},
+          chainLockedCoords = lockedCoords,
+        }
+      end
+
+      local expandedMembers = {}
+      local groupSharedMobs = {}
+      for i = 1, #members do
+        for j = 1, #members do
+          if i ~= j and SharesAnyKey(members[i].chainMobs, members[j].chainMobs) then
+            for mobID in pairs(members[i].chainMobs) do
+              if members[j].chainMobs[mobID] then
+                groupSharedMobs[mobID] = true
+              end
+            end
+          end
+        end
+      end
+
+      for _, m in ipairs(members) do
+        local qd = m.questData
+        local hasChain = qd and (type(qd.nextQuestInChain) == "number" and qd.nextQuestInChain > 0)
+        local prereqIDs = CollectUnmetPrereqIDs(qd, nil, nil, 1)
+
+        if #prereqIDs > 0 then
+          for pIdx, pid in ipairs(prereqIDs) do
+            if not IsQuestCompleted(pid) and not addedQuestIDs[pid] then
+              local pq = eligibleByID[pid]
+              if not pq then
+                local pqData = DB:GetQuest(pid)
+                if pqData then
+                  pq = MakeStepEntry(pqData, true, pIdx, prereqIDs[1])
+                end
+              else
+                pq.isPrereqStep = true
+              end
+              if pq then
+                addedQuestIDs[pid] = true
+                pq.leadsToSharedMob = true
+                expandedMembers[#expandedMembers + 1] = pq
+              end
+            end
+          end
+        end
+
+        local chainSteps = {}
+        if hasChain then
+          local seenChain = { [m.questID] = true }
+          local nextID = qd.nextQuestInChain
+          local steps = 0
+          while type(nextID) == "number" and nextID > 0 and not seenChain[nextID] and steps < 30 do
+            seenChain[nextID] = true
+            steps = steps + 1
+            local nq = DB:GetQuest(nextID)
+            if not nq then break end
+            if not IsQuestCompleted(nq.id) then
+              local canAdd = (eligibleByID[nq.id] ~= nil) or IsQuestEligible(nq, true) or (not ArePrerequisitesSatisfied(nq, true))
+              if canAdd and MatchesQuestTypeSettings(nq) and IsQuestRelevantForTargetZone(nq) then
+                chainSteps[#chainSteps + 1] = { quest = nq, step = (m.chainStep or 1) + steps }
+              end
+              local stepMobs = GetQuestMobSet(nq)
+              local sharesHere = SharesAnyKey(stepMobs, groupSharedMobs)
+              if not sharesHere then
+                for _, otherM in ipairs(members) do
+                  if otherM ~= m and SharesAnyKey(stepMobs, otherM.chainMobs) then
+                    sharesHere = true
+                    break
+                  end
+                end
+              end
+              if sharesHere then
+                m.leadsToSharedMob = true
+                for _, cs in ipairs(chainSteps) do
+                  cs.leadsToSharedMob = true
+                end
+                break
+              end
+            end
+            nextID = nq.nextQuestInChain
+          end
+        end
+
+        local directShared = false
+        for _, otherM in ipairs(members) do
+          if otherM ~= m and SharesAnyKey(m.killMobs, otherM.killMobs) then
+            directShared = true
+            break
+          end
+        end
+        m.viaChain = (not directShared) and next(m.laterChainMobs) ~= nil
+        if directShared or #chainSteps > 0 or #prereqIDs > 0 then
+          m.leadsToSharedMob = m.leadsToSharedMob or directShared or (#chainSteps > 0)
+        end
+
+        expandedMembers[#expandedMembers + 1] = m
+
+        for _, cs in ipairs(chainSteps) do
+          local cqid = cs.quest.id
+          if not addedQuestIDs[cqid] then
+            local entryToAdd = eligibleByID[cqid]
+            if not entryToAdd then
+              entryToAdd = MakeStepEntry(cs.quest, false, cs.step, m.chainRootID)
+            end
+            if entryToAdd then
+              entryToAdd.leadsToSharedMob = cs.leadsToSharedMob or m.leadsToSharedMob
+              addedQuestIDs[cqid] = true
+              expandedMembers[#expandedMembers + 1] = entryToAdd
+            end
+          end
+        end
+      end
+
+      members = expandedMembers
+
+      table.sort(members, function(a, bq)
+        local aLead = (a.leadsToSharedMob or a.isPrereqStep or a.viaChain) and true or false
+        local bLead = (bq.leadsToSharedMob or bq.isPrereqStep or bq.viaChain) and true or false
+        if aLead ~= bLead then
+          return aLead
+        end
+        if (a.isPrereqStep and true or false) ~= (bq.isPrereqStep and true or false) then
+          return a.isPrereqStep and true or false
+        end
+        if a.chainRootID == bq.chainRootID and (a.chainStep or 1) ~= (bq.chainStep or 1) then
+          return (a.chainStep or 1) < (bq.chainStep or 1)
+        end
+        local oa = STATUS_SORT_ORDER[a.status] or 9
+        local ob = STATUS_SORT_ORDER[bq.status] or 9
+        if oa ~= ob then return oa < ob end
+        if math.abs(a.dist - bq.dist) > 0.05 then
+          return a.dist < bq.dist
+        end
+        return (a.level or 0) < (bq.level or 0)
+      end)
+    else
+      table.sort(members, function(a, bq)
+        local oa = STATUS_SORT_ORDER[a.status] or 9
+        local ob = STATUS_SORT_ORDER[bq.status] or 9
+        if oa ~= ob then return oa < ob end
+        if math.abs(a.dist - bq.dist) > 0.05 then
+          return a.dist < bq.dist
+        end
+        if a.chainRootID == bq.chainRootID then return a.chainStep < bq.chainStep end
+        return a.level < bq.level
+      end)
+    end
+
+    local mobCounts = {}
+    for _, m in ipairs(members) do
+      for mobID in pairs(m.killMobs or {}) do
+        mobCounts[mobID] = (mobCounts[mobID] or 0) + 1
+      end
+    end
+    local sharedMobIDs = {}
+    for mobID, cnt in pairs(mobCounts) do
+      if cnt >= 2 then
+        sharedMobIDs[mobID] = true
+      end
+    end
+
+    local primaryQuest = members[1]
+    if not routePoint and primaryQuest and primaryQuest.bestCoord then
+      routePoint = primaryQuest.bestCoord
+    end
+    local cardKey = categoryTag .. ":" .. BuildGroupKey(members)
+    groups[#groups + 1] = {
+      members = members,
+      orderedQuests = members,
+      primaryQuest = primaryQuest,
+      minDist = minDist,
+      routePoint = routePoint,
+      uiMapID = targetUiMapID,
+      zoneName = targetZoneName,
+      isNearbyZone = isNearbyZone and true or false,
+      hopDistance = hopDistance or 0,
+      zoneTierPriority = zoneTierPriority or 1,
+      groupPriority = prio,
+      categoryTag = categoryTag,
+      cardKey = cardKey,
+      sharedMobIDs = (#members >= 2 and next(sharedMobIDs) ~= nil) and sharedMobIDs or nil,
+      isUserPassive = self:IsCardPassive(cardKey),
+    }
+  end
+
+  local function ExtractCaseComponents(edgeCheckFn, prio, tag)
+    local p = {}
+    for i = 1, n do p[i] = i end
+    local function f(x)
+      while p[x] ~= x do
+        p[x] = p[p[x]]
+        x = p[x]
+      end
+      return x
+    end
+    for i = 1, n do
+      if not assigned[i] then
+        for j = i + 1, n do
+          if not assigned[j] and edgeCheckFn(eligibleList[i], eligibleList[j]) then
+            local ra, rb = f(i), f(j)
+            if ra ~= rb then p[rb] = ra end
+          end
+        end
+      end
+    end
+    local compMap, compOrder = {}, {}
+    for i = 1, n do
+      if not assigned[i] then
+        local r = f(i)
+        if not compMap[r] then
+          compMap[r] = {}
+          compOrder[#compOrder + 1] = r
+        end
+        compMap[r][#compMap[r] + 1] = i
+      end
+    end
+    for _, r in ipairs(compOrder) do
+      local idxs = compMap[r]
+      if #idxs >= 2 then
+        CreateGroupFromIndices(idxs, prio, tag)
+        for _, idx in ipairs(idxs) do
+          assigned[idx] = true
+        end
+      end
+    end
+  end
+
+  local function IsGiverSide(e)
+    return e.status == "Available" or e.status == "TurnIn"
+  end
+  local function IsPrereqLink(t, aq)
+    if t.status ~= "TurnIn" or aq.status ~= "Available" then return false end
+    if not SharesAnyKey(t.takerKeys, aq.giverKeys) then return false end
+    local d = aq.questData
+    if d.parentQuest == t.questID then return true end
+    for _, list in ipairs({ d.preQuestSingle, d.preQuestGroup }) do
+      if type(list) == "table" then
+        for _, id in ipairs(list) do
+          if id == t.questID then return true end
+        end
+      end
+    end
+    return false
+  end
+
+  local function GetGiverTakerKeys(e)
+    if e.status == "TurnIn" then
+      return e.takerKeys
+    elseif e.status == "Available" then
+      return e.giverKeys
+    end
+    return nil
+  end
+  ExtractCaseComponents(function(qi, qj)
+    if not (IsGiverSide(qi) and IsGiverSide(qj)) then return false end
+    return SharesAnyKey(GetGiverTakerKeys(qi), GetGiverTakerKeys(qj)) or IsPrereqLink(qi, qj) or IsPrereqLink(qj, qi)
+  end, 4, "G")
+
+  ExtractCaseComponents(function(qi, qj)
+    return SharesAnyKey(qi.chainMobs, qj.chainMobs)
+  end, 3, "M")
+
+  for i = 1, n do
+    if not assigned[i] then
+      CreateGroupFromIndices({ i }, 0, "S")
+    end
+  end
+
+  return groups, #candidateIDs
+end
+
+local function MapPosToWorld(uiMapID, x, y)
+  if not (uiMapID and x and y and C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then
+    return nil
+  end
+  local ok, continentID, worldPos = pcall(C_Map.GetWorldPosFromMapPos, uiMapID, CreateVector2D(x / 100, y / 100))
+  if ok and continentID and worldPos and worldPos.GetXY then
+    local wx, wy = worldPos:GetXY()
+    return continentID, wx, wy
+  end
+  return nil
+end
+
+local PROXIMITY_MAP_RADIUS = 12.0
+local PROXIMITY_WORLD_YARDS = 160.0
+
+local function IsPointWithinProximity(uiMapID, tx, ty, px, py, pCont, pwx, pwy)
+  if not tx or not ty then return false end
+  if pCont and pwx and pwy and uiMapID then
+    local gCont, gx, gy = MapPosToWorld(uiMapID, tx, ty)
+    if pCont == gCont and gx and gy then
+      local wDist = math.sqrt((gx - pwx) ^ 2 + (gy - pwy) ^ 2)
+      return wDist <= PROXIMITY_WORLD_YARDS
+    end
+  end
+  if px and py then
+    local dx = tx - px
+    local dy = ty - py
+    if math.sqrt(dx * dx + dy * dy) <= PROXIMITY_MAP_RADIUS then
+      return true
+    end
+  end
+  return false
+end
+
+local function IsCardWithinProximity(card, px, py, pCont, pwx, pwy)
+  if not card then return false end
+  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy) then
+    return true
+  end
+  if not (pCont and pwx and pwy) and px and py and type(card.minDist) == "number" and card.minDist <= PROXIMITY_MAP_RADIUS then
+    return true
+  end
+  if type(card.orderedQuests) == "table" then
+    for _, q in ipairs(card.orderedQuests) do
+      local qMapID = q.uiMapID or card.uiMapID
+      if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy) then
+        return true
+      end
+      if type(q.mapCoords) == "table" and #q.mapCoords > 0 then
+        for _, pt in ipairs(q.mapCoords) do
+          if pt and pt.x and pt.y then
+            if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+              return true
+            end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+function Flow:BuildQuestCards()
+  if not DB.mode and not DB:Init() then
+    return {}, "QuestieDB not loaded", 0, 0, false
+  end
+
+  self:RebuildIgnoredQuestIndex()
+  RebuildActiveQuestMap()
+
+  local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
+  local selectedAreaID = tonumber(TheFlowDB.selectedZoneAreaID)
+  local selectedZone = selectedAreaID and selectedAreaID > 0
+  if selectedZone then
+    local selectedUiMapID = DB:GetUiMapID(selectedAreaID)
+    local currentAreaID = zHierarchy.primaryAreaID
+    zHierarchy = {
+      primaryAreaID = selectedAreaID,
+      primaryUiMapID = selectedUiMapID,
+      primaryZoneName = DB:GetZoneDisplayName(selectedAreaID, selectedUiMapID),
+      displayZoneName = DB:GetZoneDisplayName(selectedAreaID, selectedUiMapID),
+    }
+    if currentAreaID ~= selectedAreaID then
+      rawUiMapID = nil
+    end
+  end
+
+  local pos = (rawUiMapID and zHierarchy.primaryUiMapID and C_Map.GetPlayerMapPosition)
+    and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
+  local px = pos and (pos.x * 100)
+  local py = pos and (pos.y * 100)
+
+  local allIDs = DB:GetAllQuestIDs()
+  local cards = {}
+  local candCount = 0
+
+  local primaryGroups, pCand = self:BuildGroupsForTargetZone(
+    zHierarchy.primaryAreaID,
+    zHierarchy.primaryUiMapID,
+    zHierarchy.primaryZoneName,
+    px, py, allIDs, false, 0, 1
+  )
+  candCount = candCount + (pCand or 0)
+  for _, g in ipairs(primaryGroups) do
+    if FilterIgnoredQuests(g) then
+      cards[#cards + 1] = g
+    end
+  end
+
+  local showingNearbyFallback = false
+  local headerZoneLabel = zHierarchy.displayZoneName
+  local fallbackRootAreaID = zHierarchy.primaryAreaID
+
+  if not selectedZone and #cards == 0 and fallbackRootAreaID and fallbackRootAreaID > 0 then
+    local nearestZones = DB:GetNearestZoneHops(fallbackRootAreaID, 3)
+    local nearbyCollected = {}
+    local bestHop = nil
+    local fallbackZoneNames = {}
+    local seenFallbackName = {}
+
+    for _, nz in ipairs(nearestZones) do
+      if bestHop and nz.hop > bestHop and #nearbyCollected > 0 then
+        break
+      end
+      local nName = DB:GetZoneDisplayName(nz.areaID, nz.uiMapID)
+      local nCards, nCand = self:BuildGroupsForTargetZone(
+        nz.areaID, nz.uiMapID, nName, nil, nil, allIDs, true, nz.hop, 3
+      )
+      candCount = candCount + (nCand or 0)
+      if #nCards > 0 then
+        bestHop = nz.hop
+        if not seenFallbackName[nName] then
+          seenFallbackName[nName] = true
+          fallbackZoneNames[#fallbackZoneNames + 1] = nName
+        end
+        for _, c in ipairs(nCards) do
+          if FilterIgnoredQuests(c) then
+            nearbyCollected[#nearbyCollected + 1] = c
+          end
+        end
+      end
+    end
+
+    if #nearbyCollected > 0 then
+      cards = nearbyCollected
+      showingNearbyFallback = true
+      if #fallbackZoneNames == 1 then
+        headerZoneLabel = string.format("%s -> %s", zHierarchy.displayZoneName, fallbackZoneNames[1])
+      else
+        headerZoneLabel = string.format("%s -> %s", zHierarchy.displayZoneName, table.concat(fallbackZoneNames, ", "))
+      end
+    end
+  end
+
+  local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
+
+  local pCont, pwx, pwy = MapPosToWorld(zHierarchy.primaryUiMapID, px, py)
+  for _, c in ipairs(cards) do
+    local rp = c.routePoint
+    local gCont, gx, gy = MapPosToWorld(c.uiMapID, rp and rp.x, rp and rp.y)
+    if pCont and gCont then
+      if pCont == gCont then
+        c.worldDist = math.sqrt((gx - pwx) ^ 2 + (gy - pwy) ^ 2)
+      else
+        c.worldDist = 1e8
+      end
+    end
+    c.sortDist = c.worldDist or (1e9 + (c.zoneTierPriority or 1) * 1e6 + (c.minDist or 999))
+    c.inProximity = IsCardWithinProximity(c, px, py, pCont, pwx, pwy)
+  end
+
+  table.sort(cards, function(a, b)
+    if a.isUserPassive ~= b.isUserPassive then
+      return not a.isUserPassive
+    end
+    if (a.hopDistance or 0) ~= (b.hopDistance or 0) then
+      return (a.hopDistance or 0) < (b.hopDistance or 0)
+    end
+    local ca = customOrder[a.cardKey]
+    local cb = customOrder[b.cardKey]
+    if ca and cb and ca ~= cb then
+      return ca < cb
+    end
+    if math.abs(a.sortDist - b.sortDist) > 0.05 then
+      return a.sortDist < b.sortDist
+    end
+    if (a.groupPriority or 0) ~= (b.groupPriority or 0) then
+      return (a.groupPriority or 0) > (b.groupPriority or 0)
+    end
+    return a.primaryQuest.name < b.primaryQuest.name
+  end)
+
+  local foundActive = false
+  for _, card in ipairs(cards) do
+    if not card.isUserPassive then
+      if not foundActive or card.inProximity then
+        foundActive = true
+        card.isActive = true
+        card.isPassive = false
+      else
+        card.isActive = false
+        card.isPassive = true
+      end
+    else
+      card.isActive = false
+      card.isPassive = true
+    end
+  end
+
+  local activeCards = {}
+  local passiveCards = {}
+  for _, card in ipairs(cards) do
+    if card.isActive then
+      activeCards[#activeCards + 1] = card
+    else
+      passiveCards[#passiveCards + 1] = card
+    end
+  end
+  wipe(cards)
+  for _, card in ipairs(activeCards) do
+    cards[#cards + 1] = card
+  end
+  for _, card in ipairs(passiveCards) do
+    cards[#cards + 1] = card
+  end
+
+  return cards, headerZoneLabel, #allIDs, candCount, showingNearbyFallback
+end
+
+
+NS.playerFaction = playerFaction

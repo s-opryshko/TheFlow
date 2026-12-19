@@ -6,4 +6,8 @@
 ## SavedVariables: TheFlowDB
 ## OptionalDeps: Questie, QuestieDB
 
-TheFlow.lua
+Core.lua
+Database.lua
+Engine.lua
+UI.lua
+Panels.lua
