@@ -171,6 +171,12 @@ local function IsQuestSeasonal(q)
   return false
 end
 
+local function IsQuestRepeatable(q)
+  if q.isRepeatable == true then return true end
+  if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 1) ~= 0 then return true end
+  return false
+end
+
 local function IsQuestClassSpecific(q)
   if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
     return true
@@ -203,8 +209,9 @@ local function MatchesQuestTypeSettings(q)
   local isClass = IsQuestClassSpecific(q)
   local isProfession = IsQuestProfession(q)
   local isSeasonal = IsQuestSeasonal(q)
+  local isRepeatable = IsQuestRepeatable(q)
   local isOther = not isGrey and not isGreen and not isOrange and not isRed
-    and not isElite and not isPvp and not isSeasonal and not isClass and not isProfession
+    and not isElite and not isPvp and not isSeasonal and not isRepeatable and not isClass and not isProfession
 
   if isPvp and TheFlowDB.showPvpQuests == false then return false end
   if isElite and TheFlowDB.showEliteQuests == false then return false end
@@ -213,6 +220,7 @@ local function MatchesQuestTypeSettings(q)
   if isOrange and TheFlowDB.showOrangeQuests == false then return false end
   if isRed and TheFlowDB.showRedQuests == false then return false end
   if isSeasonal and TheFlowDB.showSeasonalQuests == false then return false end
+  if isRepeatable and TheFlowDB.showRepeatableQuests == false then return false end
   if isClass and TheFlowDB.showClassQuests == false then return false end
   if isProfession and TheFlowDB.showProfessionQuests == false then return false end
   if isOther and TheFlowDB.showOtherQuests == false then return false end
