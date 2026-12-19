@@ -1346,7 +1346,11 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     local relevantHere = false
     if status == "Available" then
-      relevantHere = hasStarterInZone or isNoCoordZoneMatch
+      if TheFlowDB.viewMode == "dungeon" then
+        relevantHere = zoneMatchesSort or hasStarterInZone or hasFinisherInZone
+      else
+        relevantHere = hasStarterInZone or isNoCoordZoneMatch
+      end
     elseif status == "InProgress" or status == "Failed" then
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
@@ -2047,8 +2051,6 @@ function Flow:BuildQuestCards()
             and IsQuestStartedInsideDungeon(qEntry.questData, selectedDungeonID, dungeonUiMapID) then
             if not playerInDungeon then
               keep = false
-            else
-              keep = IsQuestEntryWithinProximity(qEntry, g.uiMapID or dungeonUiMapID, dpx, dpy, dpCont, dpwx, dpwy)
             end
           end
           if keep then

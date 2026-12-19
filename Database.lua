@@ -45,7 +45,25 @@ local function FindRawQuestTable()
   return nil
 end
 
+function DB:EnsureForeverDB()
+  if self.fdbChecked then
+    return self.fdb
+  end
+  self.fdbChecked = true
+  if type(_G.ForeverDBAPI) ~= "table" then
+    local loader = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
+    if type(loader) == "function" then
+      pcall(loader, "ForeverDB")
+    end
+  end
+  if type(_G.ForeverDBAPI) == "table" then
+    self.fdb = _G.ForeverDBAPI
+  end
+  return self.fdb
+end
+
 function DB:Init()
+  self:EnsureForeverDB()
   local qdb = nil
   local zdb = _G.ZoneDB
 
@@ -659,7 +677,14 @@ end
 function DB:GetNpcName(npcID)
   if npcNameCache[npcID] then return npcNameCache[npcID] end
   local res = nil
-  if type(self.qdb) == "table" then
+  local fdb = self:EnsureForeverDB()
+  if fdb and type(fdb.GetNPC) == "function" then
+    local ok, npc = pcall(fdb.GetNPC, npcID)
+    if ok and type(npc) == "table" and type(npc.name) == "string" and npc.name ~= "" then
+      res = npc.name
+    end
+  end
+  if not res and type(self.qdb) == "table" then
     if type(self.qdb.QueryNPCSingle) == "function" then
       local ok, name = pcall(self.qdb.QueryNPCSingle, npcID, "name")
       if ok and name then res = name end
@@ -693,7 +718,14 @@ function DB:GetNpcFaction(npcID)
     return cached ~= false and cached or nil
   end
   local res = nil
-  if type(self.qdb) == "table" then
+  local fdb = self:EnsureForeverDB()
+  if fdb and type(fdb.GetNPC) == "function" then
+    local ok, npc = pcall(fdb.GetNPC, npcID)
+    if ok and type(npc) == "table" and type(npc.friendTo) == "string" then
+      res = npc.friendTo
+    end
+  end
+  if not res and type(self.qdb) == "table" then
     if type(self.qdb.QueryNPCSingle) == "function" then
       local ok, fac = pcall(self.qdb.QueryNPCSingle, npcID, "friendlyToFaction")
       if ok and type(fac) == "string" then res = fac end
@@ -729,7 +761,31 @@ function DB:GetNpcSpawns(npcID)
     return cached ~= false and cached or nil
   end
   local res = nil
-  if type(self.qdb) == "table" then
+  local fdb = self:EnsureForeverDB()
+  if fdb and type(fdb.Spots) == "function" then
+    local ok, spots = pcall(fdb.Spots, "c" .. tostring(npcID))
+    if ok and type(spots) == "table" and type(spots.map) == "table" and next(spots.map) ~= nil then
+      local converted = {}
+      for uiMapID, flat in pairs(spots.map) do
+        if type(flat) == "table" and #flat >= 2 then
+          local pts = {}
+          for i = 1, #flat - 1, 2 do
+            local x, y = tonumber(flat[i]), tonumber(flat[i + 1])
+            if x and y and x >= 0 and y >= 0 then
+              pts[#pts + 1] = { x / 10, y / 10 }
+            end
+          end
+          if #pts > 0 then
+            converted[uiMapID] = pts
+          end
+        end
+      end
+      if next(converted) ~= nil then
+        res = converted
+      end
+    end
+  end
+  if not res and type(self.qdb) == "table" then
     if type(self.qdb.QueryNPCSingle) == "function" then
       local ok, spawns = pcall(self.qdb.QueryNPCSingle, npcID, "spawns")
       if ok and type(spawns) == "table" then res = spawns end
@@ -822,6 +878,10 @@ function DB:GetAllNpcIDs()
     end
   end
 
+  if type(_G.ForeverDB) == "table" and type(_G.ForeverDB.rarenpc) == "table" then
+    addFromTable(_G.ForeverDB.rarenpc)
+  end
+
   if #ids > 0 then
     allNpcIDsCache = ids
   end
@@ -834,8 +894,15 @@ function DB:GetNpcRank(npcID)
     return cached ~= false and cached or nil
   end
   local res = nil
+  local fdb = self:EnsureForeverDB()
+  if fdb and type(fdb.GetNPC) == "function" then
+    local ok, npc = pcall(fdb.GetNPC, npcID)
+    if ok and type(npc) == "table" and type(npc.rank) == "number" and npc.rank > 0 then
+      res = npc.rank
+    end
+  end
   local npcDB = self.NpcDB or _G.NpcDB
-  if type(npcDB) == "table" and type(npcDB.Get) == "function" then
+  if res == nil and type(npcDB) == "table" and type(npcDB.Get) == "function" then
     local ok, rank = pcall(npcDB.Get, npcID, "rank")
     if ok and type(rank) == "number" then res = rank end
   end
@@ -902,13 +969,24 @@ function DB:GetNpcInfo(npcID)
     return nil
   end
 
-  info.minLevel = readField("minLevel", 4)
-  info.maxLevel = readField("maxLevel", 5)
+  local fdb = self:EnsureForeverDB()
+  if fdb and type(fdb.GetNPC) == "function" then
+    local ok, fnpc = pcall(fdb.GetNPC, npcID)
+    if ok and type(fnpc) == "table" then
+      info.minLevel = info.minLevel or fnpc.minLevel
+      info.maxLevel = info.maxLevel or fnpc.maxLevel
+      info.subName = info.subName or fnpc.sub
+      info.rare = fnpc.rare
+    end
+  end
+
+  info.minLevel = info.minLevel or readField("minLevel", 4)
+  info.maxLevel = info.maxLevel or readField("maxLevel", 5)
   info.zoneID = readField("zoneID", 9)
   info.questStarts = readField("questStarts", 10)
   info.questEnds = readField("questEnds", 11)
   info.factionID = readField("factionID", 12)
-  info.subName = readField("subName", 14)
+  info.subName = info.subName or readField("subName", 14)
   info.npcFlags = readField("npcFlags", 15)
 
   npcInfoCache[npcID] = info

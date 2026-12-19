@@ -241,7 +241,7 @@ local function GetCreatureIDFromGUID(guid)
 end
 
 local function IsDragonRank(rank)
-  return type(rank) == "number" and rank >= 1 and rank <= 4
+  return rank == 2 or rank == 4
 end
 
 function Flow:SeedEliteMobCatalogFromDB(force, onDone)
@@ -729,18 +729,171 @@ local function ShowEliteMobPinTooltip(marker)
   ApplyStaticMobPortrait(card.portrait, marker.npcID)
   UpdatePortraitLevelBadge(card.levelBadge, info, marker.mobRank)
 
-  card:ClearAllPoints()
-  card:SetPoint("TOPLEFT", marker, "TOPRIGHT", 8, 8)
   card:Show()
+
+  ShowEliteMobHoverSpawns(marker)
+  card:ClearAllPoints()
+  local screenHeight = (UIParent and UIParent:GetHeight()) or (GetScreenHeight and GetScreenHeight()) or 768
+  local offset = math.floor(screenHeight * 0.07 + 0.5)
+  local mcx, mcy = marker:GetCenter()
+  local mScale = (marker.GetEffectiveScale and marker:GetEffectiveScale()) or 1
+  local pcx, pcy = UIParent and UIParent:GetCenter()
+  local pScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+  local ax, ay
+  if mcx and mcy then
+    ax, ay = mcx * mScale, mcy * mScale
+  elseif GetCursorPosition then
+    ax, ay = GetCursorPosition()
+  end
+  if ax and ay and pcx and pcy then
+    local dx = ax - (pcx * pScale)
+    local dy = ay - (pcy * pScale)
+    if math.abs(dx) >= math.abs(dy) then
+      if dx < 0 then
+        -- Dot is on the left side: place tooltip to the right (toward center)
+        card:SetPoint("LEFT", marker, "RIGHT", offset, 0)
+      else
+        -- Dot is on the right side: place tooltip to the left (toward center)
+        card:SetPoint("RIGHT", marker, "LEFT", -offset, 0)
+      end
+    else
+      if dy > 0 then
+        -- Dot is in the top half: place tooltip below (toward center)
+        card:SetPoint("TOP", marker, "BOTTOM", 0, -offset)
+      else
+        -- Dot is in the bottom half: place tooltip above (toward center)
+        card:SetPoint("BOTTOM", marker, "TOP", 0, offset)
+      end
+    end
+  else
+    card:SetPoint("LEFT", marker, "RIGHT", offset, 0)
+  end
+end
+
+local eliteHoverDots = {}
+local eliteHoverLines = {}
+local eliteMapMarkerCount = 0
+
+local function HideEliteMobHoverSpawns()
+  for i = 1, #eliteHoverDots do
+    eliteHoverDots[i]:Hide()
+  end
+  for i = 1, #eliteHoverLines do
+    eliteHoverLines[i]:Hide()
+  end
+  for i = 1, eliteMapMarkerCount do
+    if eliteMapMarkers[i] then
+      eliteMapMarkers[i]:Show()
+    end
+  end
+end
+
+function ShowEliteMobHoverSpawns(marker)
+  HideEliteMobHoverSpawns()
+  if not marker or not marker.npcID or not eliteMapOverlay then return end
+  for i = 1, eliteMapMarkerCount do
+    local other = eliteMapMarkers[i]
+    if other and other ~= marker then
+      other:Hide()
+    end
+  end
+  local canvas = GetWorldMapCanvas()
+  if not canvas or IsForbiddenFrame(canvas) or not canvas.GetWidth then return end
+  local okW, canvasWidth = pcall(canvas.GetWidth, canvas)
+  local okH, canvasHeight = pcall(canvas.GetHeight, canvas)
+  if not okW or not okH or not canvasWidth or not canvasHeight or canvasWidth <= 0 or canvasHeight <= 0 then return end
+
+  local mapID = nil
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.GetMapID then
+    local okMap, resMapID = pcall(WorldMapFrame.GetMapID, WorldMapFrame)
+    if okMap then mapID = resMapID end
+  end
+  if not mapID then return end
+
+  local spawns = DB:GetNpcSpawns(marker.npcID)
+  if type(spawns) ~= "table" then return end
+
+  local points = {}
+  for zoneID, coords in pairs(spawns) do
+    local numericZoneID = tonumber(zoneID) or zoneID
+    if not (type(numericZoneID) == "number" and DB:IsDungeonArea(numericZoneID)) then
+      local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
+      if (numericZoneID == mapID or spawnMapID == mapID) and type(coords) == "table" then
+        for _, coord in ipairs(coords) do
+          if type(coord) == "table" then
+            local x, y = tonumber(coord[1]), tonumber(coord[2])
+            if x and y and x > 0 and y > 0 and x <= 100 and y <= 100 then
+              if x <= 1 and y <= 1 then
+                x, y = x * 100, y * 100
+              end
+              points[#points + 1] = { x = x, y = y }
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if #points <= 1 then return end
+
+  local isKilled = marker.isKilled
+  local dotR, dotG, dotB, dotA = 1, 0.35, 0.2, 0.85
+  local lineR, lineG, lineB, lineA = 1, 0.45, 0.2, 0.45
+  if isKilled then
+    dotR, dotG, dotB, dotA = 0.2, 0.85, 0.35, 0.85
+    lineR, lineG, lineB, lineA = 0.2, 0.85, 0.35, 0.45
+  end
+
+  local minX, minY, maxX, maxY
+  for i, pt in ipairs(points) do
+    local px = (pt.x / 100) * canvasWidth
+    local py = (pt.y / 100) * canvasHeight
+    if not minX or px < minX then minX = px end
+    if not maxX or px > maxX then maxX = px end
+    if not minY or py < minY then minY = py end
+    if not maxY or py > maxY then maxY = py end
+
+    local dot = eliteHoverDots[i]
+    if not dot then
+      dot = eliteMapOverlay:CreateTexture(nil, "ARTWORK")
+      dot:SetSize(8, 8)
+      dot:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+      eliteHoverDots[i] = dot
+    end
+    dot:ClearAllPoints()
+    dot:SetPoint("CENTER", canvas, "TOPLEFT", px, -py)
+    dot:SetVertexColor(dotR, dotG, dotB, dotA)
+    dot:Show()
+  end
+
+  if eliteMapOverlay.CreateLine then
+    for i = 1, #points - 1 do
+      local a, b = points[i], points[i + 1]
+      local line = eliteHoverLines[i]
+      if not line then
+        line = eliteMapOverlay:CreateLine(nil, "BACKGROUND")
+        line:SetThickness(1.5)
+        eliteHoverLines[i] = line
+      end
+      line:SetColorTexture(lineR, lineG, lineB, lineA)
+      line:SetStartPoint("TOPLEFT", canvas, (a.x / 100) * canvasWidth, -(a.y / 100) * canvasHeight)
+      line:SetEndPoint("TOPLEFT", canvas, (b.x / 100) * canvasWidth, -(b.y / 100) * canvasHeight)
+      line:Show()
+    end
+  end
+
+  return minX, minY, maxX, maxY, canvas, canvasWidth, canvasHeight
 end
 
 local function HideEliteMobPinTooltip()
   if eliteMobTooltipCard then
     eliteMobTooltipCard:Hide()
   end
+  HideEliteMobHoverSpawns()
 end
 
 function Flow:UpdateEliteMobMarkers()
+  HideEliteMobHoverSpawns()
   local canvas = GetWorldMapCanvas()
   if not canvas or IsForbiddenFrame(canvas) or not canvas.GetWidth then
     if eliteMapOverlay then eliteMapOverlay:Hide() end
@@ -834,7 +987,7 @@ function Flow:UpdateEliteMobMarkers()
                     marker:ClearAllPoints()
                     marker:SetPoint("CENTER", canvas, "TOPLEFT", (x / 100) * canvasWidth, -(y / 100) * canvasHeight)
                     if isKilled then
-                      marker.tex:SetVertexColor(0.5, 0.5, 0.5, 1)
+                      marker.tex:SetVertexColor(0.2, 0.85, 0.35, 1)
                     else
                       marker.tex:SetVertexColor(1, 0, 0, 1)
                     end
@@ -852,6 +1005,7 @@ function Flow:UpdateEliteMobMarkers()
       end
     end
   end
+  eliteMapMarkerCount = markerIndex
   for i = markerIndex + 1, #eliteMapMarkers do
     eliteMapMarkers[i]:Hide()
   end
@@ -1048,8 +1202,11 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
       elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
         pcall(WorldMapFrame.Show, WorldMapFrame)
       end
-      if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and q and q.uiMapID then
-        pcall(WorldMapFrame.SetMapID, WorldMapFrame, q.uiMapID)
+      if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and q and type(q.uiMapID) == "number" then
+        local mapInfo = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(q.uiMapID)
+        if mapInfo then
+          pcall(WorldMapFrame.SetMapID, WorldMapFrame, q.uiMapID)
+        end
       end
     end
     self:ApplyBlizzardAreaHighlightSetting()

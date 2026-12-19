@@ -40,11 +40,20 @@ local function IsNpcInZone(npcID, targetAreaID, targetUiMapID)
   for zoneID, coords in pairs(spawns) do
     if type(coords) == "table" and #coords > 0 then
       local numericZoneID = tonumber(zoneID) or zoneID
-      local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
-      local spawnAreaID = (type(numericZoneID) == "number" and DB:GetAreaID(numericZoneID)) or numericZoneID
-      if (targetAreaID and (numericZoneID == targetAreaID or spawnAreaID == targetAreaID))
-        or (targetUiMapID and (numericZoneID == targetUiMapID or spawnMapID == targetUiMapID)) then
-        return true
+      if not (type(numericZoneID) == "number" and DB:IsDungeonArea(numericZoneID)) then
+        local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
+        local spawnAreaID = (type(numericZoneID) == "number" and DB:GetAreaID(numericZoneID)) or numericZoneID
+        if (targetAreaID and (numericZoneID == targetAreaID or spawnAreaID == targetAreaID))
+          or (targetUiMapID and (numericZoneID == targetUiMapID or spawnMapID == targetUiMapID)) then
+          for _, point in ipairs(coords) do
+            if type(point) == "table" then
+              local x, y = point[1], point[2]
+              if type(x) == "number" and type(y) == "number" and x > 0 and y > 0 and x <= 100 and y <= 100 then
+                return true
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -87,8 +96,11 @@ function Flow:FocusEliteMobOnMap(npcID)
   elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
     pcall(WorldMapFrame.Show, WorldMapFrame)
   end
-  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and targetMapID then
-    pcall(WorldMapFrame.SetMapID, WorldMapFrame, targetMapID)
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and type(targetMapID) == "number" then
+    local mapInfo = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(targetMapID)
+    if mapInfo then
+      pcall(WorldMapFrame.SetMapID, WorldMapFrame, targetMapID)
+    end
   end
   self:UpdateEliteMobMarkers()
 end
@@ -162,7 +174,7 @@ function Flow:RenderEliteMobTable()
       ApplyStaticMobPortrait(row.portrait, mob.npcID)
       UpdatePortraitLevelBadge(row.levelBadge, DB:GetNpcInfo(mob.npcID), mob.rank)
       local nameColor = GetEliteRankColorHex(mob.rank)
-      row.level:SetText(mob.minLevel > 0 and tostring(mob.minLevel) or "")
+      row.level:SetText(mob.minLevel > 0 and (nameColor .. tostring(mob.minLevel) .. "|r") or "")
       row.name:SetText(string.format("%s%s|r", nameColor, mob.name))
       row.status:SetText(mob.killed and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r")
         or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"))
