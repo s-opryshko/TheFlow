@@ -439,7 +439,7 @@ local function InitSettings()
   end
 
   local questTypesBox = CreateFrame("Frame", nil, opts, "BackdropTemplate")
-  questTypesBox:SetSize(246, 286)
+  questTypesBox:SetSize(246, 318)
   questTypesBox:SetPoint("TOPLEFT", 12, -38)
   if questTypesBox.SetBackdrop then
     questTypesBox:SetBackdrop({
@@ -467,20 +467,20 @@ local function InitSettings()
   MakeCheck(questTypesBox, L.OPT_REPEATABLE, "showRepeatableQuests", 0, -258)
   MakeCheck(questTypesBox, L.OPT_OTHER, "showOtherQuests", 0, -284)
 
-  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -370, function()
+  MakeCheck(opts, L.OPT_BLIZZ_TRACKER, "showBlizzardTracker", 12, -366, function()
     Flow:ApplyBlizzardTrackerVisibility()
   end)
-  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -398, function()
+  MakeCheck(opts, L.OPT_DISABLE_BLIZZ_AREA, "disableBlizzardAreaHighlights", 12, -394, function()
     Flow:ApplyBlizzardAreaHighlightSetting()
   end)
-  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -426, function() end)
-  MakeCheck(opts, L.OPT_ELITE_MOB_MAP, "showEliteMobMapMarkers", 12, -454, function()
+  MakeCheck(opts, L.OPT_AUTO_SELL_JUNK, "autoSellJunk", 12, -422, function() end)
+  MakeCheck(opts, L.OPT_ELITE_MOB_MAP, "showEliteMobMapMarkers", 12, -450, function()
     Flow:UpdateEliteMobMarkers()
   end)
 
   local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
   refreshBtn:SetSize(220, 22)
-  refreshBtn:SetPoint("TOPLEFT", 12, -486)
+  refreshBtn:SetPoint("TOPLEFT", 12, -490)
   refreshBtn:SetText(L.REFRESH_TIP)
   refreshBtn:SetScript("OnClick", function()
     TheFlowDB.customCardOrder = {}
@@ -491,7 +491,7 @@ local function InitSettings()
   Flow.refreshBtn = refreshBtn
 
   local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  note:SetPoint("TOPLEFT", 12, -496)
+  note:SetPoint("TOPLEFT", 12, -522)
   note:SetWidth(240)
   note:SetJustifyH("LEFT")
   note:SetText(L.OPT_NOTE)
@@ -847,7 +847,7 @@ function Flow:ToggleBankSnapshot()
   end
 end
 
-local RECALC_INTERVAL = 4.0
+local RECALC_INTERVAL = 2.0
 local INITIAL_SPIN_DURATION = 1.5
 local initLoadTimer = 0
 local recalcTimer = 0
@@ -1044,6 +1044,9 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
       ScheduleBankSnapshotCapture()
     end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
+    if TheFlowDB and TheFlowDB.viewMode ~= "dungeon" then
+      TheFlowDB.selectedZoneAreaID = 0
+    end
     if self:IsShown() then
       pendingEventRefresh = true
     end

@@ -200,6 +200,7 @@ local function IsQuestProfession(q)
 end
 
 local function MatchesQuestTypeSettings(q)
+  if TheFlowDB.viewMode ~= "dungeon" and DB:IsQuestDungeon(q) then return false end
   local isPvp = IsQuestPvP(q)
   local isElite = IsQuestEliteOrGroup(q)
   local isGrey = IsQuestGrey(q.level)
@@ -272,9 +273,15 @@ end
 
 local function IsQuestEligible(q, allowReturningPreQuests)
   local isActive = IsQuestActive(q.id)
+  local isCompleted = IsQuestCompleted(q.id)
+  local isDungeonMode = (TheFlowDB.viewMode == "dungeon")
   local playerLevel = UnitLevel("player") or 1
   if not isActive then
-    if IsQuestCompleted(q.id) then return false end
+    if isCompleted then
+      if not isDungeonMode then return false end
+      if not MatchesQuestTypeSettings(q) then return false end
+      return true
+    end
     if DB:IsQuestFlaggedUnavailableOrSeasonal(q.id, q) then return false end
 
     if type(q.requiredClasses) == "number" and q.requiredClasses > 0 then
@@ -347,6 +354,9 @@ local function GetQuestStatus(q, allowReturningPreQuests)
       return "TurnIn"
     end
     return "InProgress"
+  end
+  if TheFlowDB.viewMode == "dungeon" and IsQuestCompleted(q.id) then
+    return "Completed"
   end
   if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
     return "ChainLocked"
@@ -1341,6 +1351,8 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
     elseif status == "TurnIn" then
       relevantHere = hasFinisherInZone or hasObjectiveInZone or isNoCoordZoneMatch
+    elseif status == "Completed" then
+      relevantHere = zoneMatchesSort or hasStarterInZone or hasObjectiveInZone or hasFinisherInZone
     elseif status == "ChainLocked" then
       relevantHere = false
     end
@@ -1896,6 +1908,110 @@ local function IsCardWithinProximity(card, px, py, pCont, pwx, pwy)
   return false
 end
 
+local function IsPlayerInsideDungeon(dungeonAreaID, dungeonUiMapID, dungeonName)
+  if not IsInInstance then
+    return false
+  end
+  local inInstance, instanceType = IsInInstance()
+  if not inInstance or (instanceType ~= "party" and instanceType ~= "raid") then
+    return false
+  end
+
+  local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local zHierarchy = rawUiMapID and DB:ResolveZoneHierarchy(rawUiMapID) or nil
+  local playerAreaID = (zHierarchy and zHierarchy.primaryAreaID) or (rawUiMapID and DB:GetAreaID(rawUiMapID))
+  local playerUiMapID = (zHierarchy and zHierarchy.primaryUiMapID) or rawUiMapID
+
+  local matched = false
+  if dungeonAreaID and dungeonAreaID > 0 and playerAreaID == dungeonAreaID then
+    matched = true
+  elseif dungeonUiMapID and playerUiMapID == dungeonUiMapID then
+    matched = true
+  elseif GetInstanceInfo and dungeonName and dungeonName ~= "" then
+    local instName = GetInstanceInfo()
+    if type(instName) == "string" and instName:lower() == dungeonName:lower() then
+      matched = true
+    end
+  end
+
+  if not matched then
+    return false
+  end
+
+  local pMapID = rawUiMapID or dungeonUiMapID
+  local px, py, pCont, pwx, pwy = nil, nil, nil, nil, nil
+  if pMapID and C_Map and C_Map.GetPlayerMapPosition then
+    local ok, pos = pcall(C_Map.GetPlayerMapPosition, pMapID, "player")
+    if ok and pos and pos.x and pos.y then
+      px = pos.x * 100
+      py = pos.y * 100
+      pCont, pwx, pwy = MapPosToWorld(pMapID, px, py)
+    end
+  end
+  return true, pMapID, px, py, pCont, pwx, pwy
+end
+
+local function IsQuestStartedInsideDungeon(q, dungeonAreaID, dungeonUiMapID)
+  if not q or type(q.startedBy) ~= "table" then
+    return false
+  end
+  if type(q.startedBy[1]) == "table" then
+    for _, npcID in ipairs(q.startedBy[1]) do
+      local spawns = DB:GetNpcSpawns(npcID)
+      if HasSpawnInZone(spawns, dungeonAreaID, dungeonUiMapID) then
+        return true
+      end
+    end
+  end
+  if type(q.startedBy[2]) == "table" then
+    for _, objID in ipairs(q.startedBy[2]) do
+      local spawns = DB:GetObjectSpawns(objID)
+      if HasSpawnInZone(spawns, dungeonAreaID, dungeonUiMapID) then
+        return true
+      end
+    end
+  end
+  if type(q.startedBy[3]) == "table" then
+    for _, itemID in ipairs(q.startedBy[3]) do
+      local droppers = DB:GetItemDropNpcs(itemID)
+      if type(droppers) == "table" then
+        for _, npcEntry in ipairs(droppers) do
+          local npcID = type(npcEntry) == "table" and npcEntry[1] or npcEntry
+          if npcID and HasSpawnInZone(DB:GetNpcSpawns(npcID), dungeonAreaID, dungeonUiMapID) then
+            return true
+          end
+        end
+      end
+      local objDroppers = DB:GetItemObjectDrops(itemID)
+      if type(objDroppers) == "table" then
+        for _, objEntry in ipairs(objDroppers) do
+          local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+          if objID and HasSpawnInZone(DB:GetObjectSpawns(objID), dungeonAreaID, dungeonUiMapID) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function IsQuestEntryWithinProximity(qEntry, fallbackMapID, px, py, pCont, pwx, pwy)
+  if not qEntry then return false end
+  local qMapID = qEntry.uiMapID or fallbackMapID
+  if qEntry.bestCoord and IsPointWithinProximity(qMapID, qEntry.bestCoord.x, qEntry.bestCoord.y, px, py, pCont, pwx, pwy) then
+    return true
+  end
+  if type(qEntry.mapCoords) == "table" then
+    for _, pt in ipairs(qEntry.mapCoords) do
+      if pt and pt.x and pt.y and IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 function Flow:BuildQuestCards()
   if not DB.mode and not DB:Init() then
     return {}, "QuestieDB not loaded", 0, 0, false
@@ -1903,6 +2019,74 @@ function Flow:BuildQuestCards()
 
   self:RebuildIgnoredQuestIndex()
   RebuildActiveQuestMap()
+
+  local isDungeonMode = (TheFlowDB.viewMode == "dungeon")
+  local allIDs = DB:GetAllQuestIDs()
+  local cards = {}
+  local candCount = 0
+
+  if isDungeonMode then
+    local selectedDungeonID = tonumber(TheFlowDB.selectedDungeonAreaID) or 0
+    if selectedDungeonID <= 0 then
+      return {}, L.SELECT_DUNGEON, #allIDs, 0, false
+    end
+    local dungeonUiMapID = DB:GetUiMapID(selectedDungeonID)
+    local dungeonName = DB:GetZoneDisplayName(selectedDungeonID, dungeonUiMapID)
+    local playerInDungeon, _, dpx, dpy, dpCont, dpwx, dpwy = IsPlayerInsideDungeon(selectedDungeonID, dungeonUiMapID, dungeonName)
+    local dungeonGroups, dCand = self:BuildGroupsForTargetZone(
+      selectedDungeonID, dungeonUiMapID, dungeonName, dpx, dpy, allIDs, false, 0, 1
+    )
+    candCount = dCand or 0
+    for _, g in ipairs(dungeonGroups) do
+      if FilterIgnoredQuests(g) then
+        local filteredQuests = {}
+        local allCompleted = true
+        for _, qEntry in ipairs(g.orderedQuests or {}) do
+          local keep = true
+          if (qEntry.status == "Available" or qEntry.status == "ChainLocked")
+            and IsQuestStartedInsideDungeon(qEntry.questData, selectedDungeonID, dungeonUiMapID) then
+            if not playerInDungeon then
+              keep = false
+            else
+              keep = IsQuestEntryWithinProximity(qEntry, g.uiMapID or dungeonUiMapID, dpx, dpy, dpCont, dpwx, dpwy)
+            end
+          end
+          if keep then
+            filteredQuests[#filteredQuests + 1] = qEntry
+            if qEntry.status ~= "Completed" then
+              allCompleted = false
+            end
+          end
+        end
+        if #filteredQuests > 0 then
+          g.orderedQuests = filteredQuests
+          g.primaryQuest = filteredQuests[1]
+          g.isCompleted = allCompleted
+          g.inProximity = playerInDungeon and IsCardWithinProximity(g, dpx, dpy, dpCont, dpwx, dpwy) or false
+          g.sortDist = g.minDist or 999
+          g.isActive = not g.isUserPassive and not g.isCompleted
+          g.isPassive = (g.isUserPassive or g.isCompleted) and true or false
+          cards[#cards + 1] = g
+        end
+      end
+    end
+    local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
+    table.sort(cards, function(a, b)
+      if a.isCompleted ~= b.isCompleted then
+        return not a.isCompleted
+      end
+      if a.isUserPassive ~= b.isUserPassive then
+        return not a.isUserPassive
+      end
+      local ca = customOrder[a.cardKey]
+      local cb = customOrder[b.cardKey]
+      if ca and cb and ca ~= cb then
+        return ca < cb
+      end
+      return a.primaryQuest.name < b.primaryQuest.name
+    end)
+    return cards, dungeonName, #allIDs, candCount, false
+  end
 
   local rawUiMapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   local zHierarchy = DB:ResolveZoneHierarchy(rawUiMapID)
@@ -1926,10 +2110,6 @@ function Flow:BuildQuestCards()
     and C_Map.GetPlayerMapPosition(zHierarchy.primaryUiMapID, "player")
   local px = pos and (pos.x * 100)
   local py = pos and (pos.y * 100)
-
-  local allIDs = DB:GetAllQuestIDs()
-  local cards = {}
-  local candCount = 0
 
   local primaryGroups, pCand = self:BuildGroupsForTargetZone(
     zHierarchy.primaryAreaID,
@@ -2027,17 +2207,10 @@ function Flow:BuildQuestCards()
     return a.primaryQuest.name < b.primaryQuest.name
   end)
 
-  local foundActive = false
   for _, card in ipairs(cards) do
-    if not card.isUserPassive then
-      if not foundActive or card.inProximity then
-        foundActive = true
-        card.isActive = true
-        card.isPassive = false
-      else
-        card.isActive = false
-        card.isPassive = true
-      end
+    if not card.isUserPassive and card.inProximity then
+      card.isActive = true
+      card.isPassive = false
     else
       card.isActive = false
       card.isPassive = true
