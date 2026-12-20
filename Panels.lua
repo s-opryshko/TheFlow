@@ -502,8 +502,22 @@ local function InitSettings()
   end)
   Flow.refreshBtn = refreshBtn
 
+  local layerBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
+  layerBtn:SetSize(220, 22)
+  layerBtn:SetPoint("TOPLEFT", 12, -518)
+  layerBtn:SetText(L.REFRESH_LAYER_BTN)
+  layerBtn:SetScript("OnClick", function()
+    Flow:ClearZoneCache()
+    if Flow.UpdateEliteMobMarkers then
+      Flow:UpdateEliteMobMarkers()
+    end
+    Flow:Refresh(false)
+    print(L.REFRESH_LAYER_MSG)
+  end)
+  Flow.layerBtn = layerBtn
+
   local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  note:SetPoint("TOPLEFT", 12, -522)
+  note:SetPoint("TOPLEFT", 12, -548)
   note:SetWidth(240)
   note:SetJustifyH("LEFT")
   note:SetText(L.OPT_NOTE)
@@ -1072,3 +1086,97 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
     end
   end
 end)
+
+local restedBarrelFrame
+local function UpdateRestedBarrel()
+  if not restedBarrelFrame then return end
+  local maxXP = (UnitXPMax and UnitXPMax("player")) or 0
+  local restedXP = (GetXPExhaustion and GetXPExhaustion()) or 0
+  local maxRested = maxXP * 1.5
+  local pct = 0
+  if maxRested > 0 and restedXP > 0 then
+    pct = math.min(100, (restedXP / maxRested) * 100)
+  end
+  restedBarrelFrame:SetMinMaxValues(0, 100)
+  restedBarrelFrame:SetValue(pct)
+  restedBarrelFrame.text:SetText(string.format("Rested: %.0f%%", pct))
+  if pct >= 100 then
+    restedBarrelFrame:SetStatusBarColor(0.25, 0.85, 0.45, 0.95)
+  elseif pct > 0 then
+    restedBarrelFrame:SetStatusBarColor(0.22, 0.55, 0.95, 0.95)
+  else
+    restedBarrelFrame:SetStatusBarColor(0.35, 0.35, 0.40, 0.85)
+  end
+end
+
+local function EnsureRestedBarrel()
+  if restedBarrelFrame then
+    UpdateRestedBarrel()
+    return
+  end
+  local parent = _G.CharacterModelScene or _G.CharacterModelFrame
+  if not parent then return end
+
+  local holder = CreateFrame("Frame", "TheFlowRestedBarrel", parent, "BackdropTemplate")
+  holder:SetSize(148, 20)
+  holder:SetPoint("BOTTOM", parent, "BOTTOM", 0, 86)
+  holder:SetFrameLevel((parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 5)
+  if holder.SetBackdrop then
+    holder:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 12, edgeSize = 12,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    holder:SetBackdropColor(0.05, 0.06, 0.08, 0.90)
+    holder:SetBackdropBorderColor(0.65, 0.72, 0.82, 0.95)
+  end
+
+  local bar = CreateFrame("StatusBar", nil, holder)
+  bar:SetPoint("TOPLEFT", holder, "TOPLEFT", 3, -3)
+  bar:SetPoint("BOTTOMRIGHT", holder, "BOTTOMRIGHT", -3, 3)
+  bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+  bar.text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  bar.text:SetPoint("CENTER", 0, 0)
+  holder:SetScript("OnEnter", function(self)
+    local maxXP = (UnitXPMax and UnitXPMax("player")) or 0
+    local restedXP = (GetXPExhaustion and GetXPExhaustion()) or 0
+    local maxRested = math.floor(maxXP * 1.5 + 0.5)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("|cff60a5faRested XP|r")
+    GameTooltip:AddLine(string.format("%d / %d (%.1f%%)", restedXP, maxRested, maxRested > 0 and math.min(100, (restedXP / maxRested) * 100) or 0), 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  restedBarrelFrame = bar
+  UpdateRestedBarrel()
+end
+
+local restedEventFrame = CreateFrame("Frame")
+restedEventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+restedEventFrame:RegisterEvent("UPDATE_EXHAUSTION")
+restedEventFrame:RegisterEvent("PLAYER_XP_UPDATE")
+restedEventFrame:SetScript("OnEvent", function()
+  EnsureRestedBarrel()
+  UpdateRestedBarrel()
+end)
+
+if _G.PaperDollFrame and _G.PaperDollFrame.HookScript then
+  _G.PaperDollFrame:HookScript("OnShow", function()
+    EnsureRestedBarrel()
+    UpdateRestedBarrel()
+  end)
+end
+
+-- Suppress Blizzard MapUtil.lua:149 nil mapInfo error in WorldQuestDataProvider
+if type(_G.MapUtil) == "table" and type(_G.MapUtil.MapShouldShowWorldQuestFilters) == "function" then
+  local origMapShouldShowWorldQuestFilters = _G.MapUtil.MapShouldShowWorldQuestFilters
+  _G.MapUtil.MapShouldShowWorldQuestFilters = function(...)
+    local ok, res = pcall(origMapShouldShowWorldQuestFilters, ...)
+    if ok then
+      return res
+    end
+    return false
+  end
+end

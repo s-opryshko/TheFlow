@@ -483,12 +483,12 @@ local ELITE_RANK_LABELS = {
 }
 
 local function GetEliteRankColorHex(rank)
-  return (rank == 2 or rank == 4) and "|cffcbd5e1" or "|cffffd100"
+  return (rank == 2 or rank == 4) and "|cffffffff" or "|cffffd100"
 end
 
 local function GetEliteRankColorRGB(rank)
   if rank == 2 or rank == 4 then
-    return 0.80, 0.84, 0.90
+    return 1.0, 1.0, 1.0
   end
   return 1.0, 0.82, 0.0
 end
@@ -546,16 +546,37 @@ local function CreatePortraitLevelBadge(parentFrame, portraitFrame)
   badge.border:SetDrawLayer("BACKGROUND", 1)
   badge.text = badge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   badge.text:SetPoint("CENTER", 0, 0)
+  badge.text:SetShadowOffset(0, 0)
+  badge.text:SetShadowColor(0, 0, 0, 0)
   return badge
 end
 
 local function UpdatePortraitLevelBadge(badge, info, rank)
   if not badge then return end
-  local r, g, b = GetEliteRankColorRGB(rank)
+  local r, g, b, isFilled
+  if rank == 2 or rank == 4 then
+    -- Rare / Rare Elite (silver): solid white fill/border, tooltip bg text
+    r, g, b, isFilled = 1.0, 1.0, 1.0, true
+  elseif rank == 1 or rank == 3 then
+    -- Elite / Boss (gold): solid gold fill/border, tooltip bg text
+    r, g, b, isFilled = 1.0, 0.82, 0.0, true
+  else
+    -- Normal: grey border only (no color fill), grey text
+    r, g, b, isFilled = 0.65, 0.65, 0.65, false
+  end
   local lvlText = FormatNpcLevelText(info, rank)
-  badge.text:SetText(lvlText)
-  badge.text:SetTextColor(r, g, b, 1)
+  if isFilled then
+    badge.bg:SetColorTexture(r, g, b, 0.95)
+    badge.text:SetTextColor(0.06, 0.07, 0.09, 1)
+  else
+    badge.bg:SetColorTexture(0.06, 0.07, 0.09, 0.97)
+    badge.text:SetTextColor(r, g, b, 1)
+  end
+  badge.border:ClearAllPoints()
+  badge.border:SetPoint("TOPLEFT", -1, 1)
+  badge.border:SetPoint("BOTTOMRIGHT", 1, -1)
   badge.border:SetColorTexture(r, g, b, 0.95)
+  badge.text:SetText(lvlText)
   local w = math.max(18, (badge.text:GetStringWidth() or 14) + 6)
   badge:SetWidth(w)
   badge:Show()
@@ -2221,7 +2242,10 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
     GameTooltip:AddLine(box.isIgnoredCard and L.UNIGNORE_TIP or L.IGNORE_TIP)
     GameTooltip:Show()
   end)
-  actionBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  actionBtn:SetScript("OnLeave", function()
+    if Flow.questTooltipPinned and IsShiftKeyDown() then return end
+    GameTooltip:Hide()
+  end)
   btn.actionBtn = actionBtn
 
   btn:SetScript("OnEnter", function(selfBtn)
@@ -2346,6 +2370,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
     end
     GameTooltip:AddLine(L_CLICK_MAP)
     GameTooltip:AddLine(L_SHIFT_DB)
+    GameTooltip:AddLine(L.SHIFT_MORE_TIP)
     if not Flow.showingIgnoredView and not TheFlowDB.hideFutureSteps then
       GameTooltip:AddLine(L_DRAG_CARD)
     end
@@ -2353,8 +2378,30 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
       GameTooltip:AddLine(box.isUserPassive and L_RCLICK_ACT or L_RCLICK_INAC)
     end
     GameTooltip:Show()
+
+    Flow.hoveredQuestBtn = selfBtn
+    Flow.questTooltipPinned = IsShiftKeyDown() and true or false
+    if IsShiftKeyDown() and qData and Flow.CollectQuestObjectiveMobIDs then
+      local mobIDs = Flow:CollectQuestObjectiveMobIDs(qData)
+      if #mobIDs > 0 and Flow.ShowQuestMobInfoCard then
+        Flow:ShowQuestMobInfoCard(mobIDs, GameTooltip)
+      end
+    end
   end)
-  btn:SetScript("OnLeave", function()
+  btn:SetScript("OnLeave", function(selfBtn)
+    if Flow.hoveredQuestBtn == selfBtn then
+      Flow.hoveredQuestBtn = nil
+    end
+    if IsShiftKeyDown() or Flow.questTooltipPinned then
+      if IsShiftKeyDown() then
+        Flow.questTooltipPinned = true
+        return
+      end
+    end
+    Flow.questTooltipPinned = false
+    if Flow.HideQuestMobInfoCard then
+      Flow:HideQuestMobInfoCard()
+    end
     Flow:ClearMapHighlight()
     GameTooltip:Hide()
   end)
@@ -2894,3 +2941,202 @@ NS.ApplyStaticMobPortrait = ApplyStaticMobPortrait
 NS.CreatePortraitLevelBadge = CreatePortraitLevelBadge
 NS.UpdatePortraitLevelBadge = UpdatePortraitLevelBadge
 NS.ShowEliteMobDBTooltip = ShowEliteMobDBTooltip
+
+function Flow:CollectQuestObjectiveMobIDs(qData)
+  local ids = {}
+  local seen = {}
+  local function add(id)
+    if type(id) == "number" and id > 0 and not seen[id] then
+      seen[id] = true
+      ids[#ids + 1] = id
+    end
+  end
+  if not qData then
+    return ids
+  end
+
+  local doneTexts = {}
+  local objList = qData.fullObjectives or qData.objectives or {}
+  for _, objEntry in ipairs(objList) do
+    if type(objEntry) == "table" and objEntry.done and type(objEntry.text) == "string" and objEntry.text ~= "" then
+      doneTexts[#doneTexts + 1] = objEntry.text:lower()
+    end
+  end
+  local function isLabelDone(label)
+    if type(label) ~= "string" or label == "" then return false end
+    local needle = label:lower()
+    for _, dt in ipairs(doneTexts) do
+      if dt:find(needle, 1, true) then
+        return true
+      end
+    end
+    return false
+  end
+
+  if qData.questData and type(qData.questData.objectives) == "table" and type(qData.questData.objectives[1]) == "table" then
+    for _, creature in ipairs(qData.questData.objectives[1]) do
+      local npcID = type(creature) == "table" and creature[1]
+      if type(npcID) == "number" and npcID > 0 then
+        local cLabel = (type(creature) == "table" and type(creature[2]) == "string" and creature[2] ~= "" and creature[2])
+          or DB:GetNpcName(npcID)
+        if not isLabelDone(cLabel) then
+          add(npcID)
+        end
+      end
+    end
+  end
+
+  if type(qData.dropSources) == "table" then
+    for _, ds in ipairs(qData.dropSources) do
+      if not isLabelDone(ds.item) and type(ds.sourceEntries) == "table" then
+        for _, se in ipairs(ds.sourceEntries) do
+          add(se.id or se.npcID)
+        end
+      end
+    end
+  end
+
+  return ids
+end
+
+local questMobInfoCards = {}
+local questMobInfoCardsKey = nil
+function Flow:HideQuestMobInfoCard()
+  questMobInfoCardsKey = nil
+  for i = 1, #questMobInfoCards do
+    questMobInfoCards[i]:Hide()
+  end
+end
+
+function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
+  if type(npcIDs) == "number" then
+    npcIDs = { npcIDs }
+  end
+  if type(npcIDs) ~= "table" or #npcIDs == 0 then
+    self:HideQuestMobInfoCard()
+    return
+  end
+
+  local anchor = anchorFrame or GameTooltip
+  local uniqueIDs = {}
+  local seen = {}
+  for _, id in ipairs(npcIDs) do
+    if type(id) == "number" and id > 0 and not seen[id] then
+      seen[id] = true
+      uniqueIDs[#uniqueIDs + 1] = id
+    end
+  end
+  if #uniqueIDs == 0 then
+    self:HideQuestMobInfoCard()
+    return
+  end
+
+  local keyParts = {}
+  for i = 1, #uniqueIDs do
+    keyParts[i] = tostring(uniqueIDs[i])
+  end
+  local newKey = tostring(anchor) .. ":" .. table.concat(keyParts, ",")
+  if questMobInfoCardsKey == newKey then
+    return
+  end
+
+  self:HideQuestMobInfoCard()
+  questMobInfoCardsKey = newKey
+  for idx, npcID in ipairs(uniqueIDs) do
+    local card = questMobInfoCards[idx]
+    if not card then
+      card = CreateFrame("Frame", "TheFlowQuestMobInfoCard" .. idx, UIParent, "BackdropTemplate")
+      card:SetSize(230, 70)
+      card:SetFrameStrata("TOOLTIP")
+      card:SetClampedToScreen(true)
+      if card.SetBackdrop then
+        card:SetBackdrop({
+          bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+          edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+          tile = true, tileSize = 16, edgeSize = 14,
+          insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        card:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+        card:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+      end
+
+      local portraitBg = card:CreateTexture(nil, "BACKGROUND")
+      portraitBg:SetSize(ELITE_PORTRAIT_SIZE, ELITE_PORTRAIT_SIZE)
+      portraitBg:SetPoint("LEFT", 10, 0)
+      portraitBg:SetColorTexture(0.12, 0.14, 0.18, 0.9)
+
+      local portrait = CreateFrame("PlayerModel", nil, card)
+      portrait:SetSize(ELITE_PORTRAIT_SIZE, ELITE_PORTRAIT_SIZE)
+      portrait:SetPoint("LEFT", 10, 0)
+      card.portrait = portrait
+      card.levelBadge = CreatePortraitLevelBadge(card, portrait)
+
+      card.name = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      card.name:SetPoint("TOPLEFT", portrait, "TOPRIGHT", 10, 6)
+      card.name:SetWidth(158)
+      card.name:SetJustifyH("LEFT")
+
+      card.rank = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      card.rank:SetPoint("TOPLEFT", card.name, "BOTTOMLEFT", 0, -3)
+      card.rank:SetWidth(158)
+      card.rank:SetJustifyH("LEFT")
+
+      card.status = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      card.status:SetPoint("TOPLEFT", card.rank, "BOTTOMLEFT", 0, -3)
+      card.status:SetWidth(158)
+      card.status:SetJustifyH("LEFT")
+
+      questMobInfoCards[idx] = card
+    end
+
+    local info = DB:GetNpcInfo(npcID) or {}
+    local rank = info.rank or 0
+    local colorHex = (rank >= 1 and rank <= 4) and GetEliteRankColorHex(rank) or "|cffe6e6e6"
+    local rankText = ELITE_RANK_LABELS[rank] or "Normal"
+    local mobName = info.name or DB:GetNpcName(npcID)
+    local record = TheFlowDB and TheFlowDB.eliteMobCatalog and TheFlowDB.eliteMobCatalog[npcID]
+
+    card.name:SetText(colorHex .. mobName .. "|r")
+    card.rank:SetText(colorHex .. rankText .. "|r")
+    if type(record) == "table" then
+      card.status:SetText(record.killed and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r")
+        or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"))
+    else
+      card.status:SetText("")
+    end
+
+    ApplyStaticMobPortrait(card.portrait, npcID)
+    UpdatePortraitLevelBadge(card.levelBadge, info, rank)
+
+    card:ClearAllPoints()
+    if idx == 1 then
+      card:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 6, 0)
+    else
+      card:SetPoint("TOPLEFT", questMobInfoCards[idx - 1], "BOTTOMLEFT", 0, -4)
+    end
+    card:Show()
+  end
+end
+
+local questTooltipModFrame = CreateFrame("Frame")
+questTooltipModFrame:RegisterEvent("MODIFIER_STATE_CHANGED")
+questTooltipModFrame:SetScript("OnEvent", function(_, _, key)
+  if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
+  if IsShiftKeyDown() then
+    local btn = Flow.hoveredQuestBtn
+    if btn and btn.questData then
+      Flow.questTooltipPinned = true
+      local mobIDs = Flow:CollectQuestObjectiveMobIDs(btn.questData)
+      if #mobIDs > 0 then
+        Flow:ShowQuestMobInfoCard(mobIDs, GameTooltip)
+      end
+    end
+  else
+    Flow:HideQuestMobInfoCard()
+    if Flow.questTooltipPinned and not Flow.hoveredQuestBtn then
+      Flow.questTooltipPinned = false
+      Flow:ClearMapHighlight()
+      GameTooltip:Hide()
+    end
+  end
+end)

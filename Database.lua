@@ -677,25 +677,19 @@ end
 function DB:GetNpcName(npcID)
   if npcNameCache[npcID] then return npcNameCache[npcID] end
   local res = nil
-  local fdb = self:EnsureForeverDB()
-  if fdb and type(fdb.GetNPC) == "function" then
-    local ok, npc = pcall(fdb.GetNPC, npcID)
-    if ok and type(npc) == "table" and type(npc.name) == "string" and npc.name ~= "" then
-      res = npc.name
-    end
-  end
-  if not res and type(self.qdb) == "table" then
+  if type(self.qdb) == "table" then
     if type(self.qdb.QueryNPCSingle) == "function" then
       local ok, name = pcall(self.qdb.QueryNPCSingle, npcID, "name")
-      if ok and name then res = name end
+      if ok and type(name) == "string" and name ~= "" then res = name end
     elseif type(self.qdb.GetNPC) == "function" then
       local ok, npc = pcall(self.qdb.GetNPC, npcID)
-      if ok and type(npc) == "table" and npc.name then res = npc.name end
+      if ok and type(npc) == "table" and type(npc.name) == "string" and npc.name ~= "" then res = npc.name end
     end
   end
   if not res and type(self.rawNpcData) == "table" and type(self.rawNpcData[npcID]) == "table" then
     local r = self.rawNpcData[npcID]
-    res = r.name or r[1]
+    local rawName = r.name or r[1]
+    if type(rawName) == "string" and rawName ~= "" then res = rawName end
   end
   local npcDB = self.NpcDB or _G.NpcDB
   if not res and type(npcDB) == "table" then
@@ -705,6 +699,15 @@ function DB:GetNpcName(npcID)
     elseif type(npcDB.name) == "function" then
       local ok, name = pcall(npcDB.name, npcID)
       if ok and type(name) == "string" and name ~= "" then res = name end
+    end
+  end
+  if not res then
+    local fdb = self:EnsureForeverDB()
+    if fdb and type(fdb.GetNPC) == "function" then
+      local ok, npc = pcall(fdb.GetNPC, npcID)
+      if ok and type(npc) == "table" and type(npc.name) == "string" and npc.name ~= "" then
+        res = npc.name
+      end
     end
   end
   res = res or ("NPC #" .. npcID)
@@ -1009,8 +1012,15 @@ function DB:GetObjectName(objID)
     local r = self.rawObjectData[objID]
     res = r.name or r[1]
   end
-  if not res and self.mode == "SPLIT" and _G.ObjectDB and _G.ObjectDB.name then
-    res = _G.ObjectDB.name(objID)
+  local objDB = self.ObjectDB or _G.ObjectDB
+  if not res and type(objDB) == "table" then
+    if type(objDB.Get) == "function" then
+      local ok, name = pcall(objDB.Get, objID, "name")
+      if ok and type(name) == "string" and name ~= "" then res = name end
+    elseif type(objDB.name) == "function" then
+      local ok, name = pcall(objDB.name, objID)
+      if ok and type(name) == "string" and name ~= "" then res = name end
+    end
   end
   res = res or ("Object #" .. objID)
   objNameCache[objID] = res
@@ -1060,8 +1070,15 @@ function DB:GetItemName(itemID)
     local r = self.rawItemData[itemID]
     res = r.name or r[1]
   end
-  if not res and self.mode == "SPLIT" and self.ItemDB and self.ItemDB.name then
-    res = self.ItemDB.name(itemID)
+  local itemDB = self.ItemDB or _G.ItemDB
+  if not res and type(itemDB) == "table" then
+    if type(itemDB.Get) == "function" then
+      local ok, name = pcall(itemDB.Get, itemID, "name")
+      if ok and type(name) == "string" and name ~= "" then res = name end
+    elseif type(itemDB.name) == "function" then
+      local ok, name = pcall(itemDB.name, itemID)
+      if ok and type(name) == "string" and name ~= "" then res = name end
+    end
   end
   res = res or ("Item #" .. itemID)
   itemNameCache[itemID] = res

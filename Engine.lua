@@ -1226,19 +1226,40 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
     end
 
+    local liveObjDoneByText = nil
+    if status == "InProgress" and activeQuestMap[q.id] and type(activeQuestMap[q.id].liveObjectives) == "table" then
+      liveObjDoneByText = activeQuestMap[q.id].liveObjectives
+    end
+
+    local function IsObjectiveDone(label)
+      if not liveObjDoneByText or type(label) ~= "string" or label == "" then
+        return false
+      end
+      local needle = label:lower()
+      for _, live in ipairs(liveObjDoneByText) do
+        if live.done and type(live.text) == "string" and live.text:lower():find(needle, 1, true) then
+          return true
+        end
+      end
+      return false
+    end
+
     if type(obj) == "table" then
       if type(obj[1]) == "table" then
         for _, creature in ipairs(obj[1]) do
           local npcID = type(creature) == "table" and creature[1]
           if npcID then
+            local cLabel = (type(creature) == "table" and type(creature[2]) == "string" and creature[2] ~= "" and creature[2])
+              or DB:GetNpcName(npcID)
+            local isObjDone = (status == "InProgress") and IsObjectiveDone(cLabel)
             killMobs[npcID] = true
             local spawns = DB:GetNpcSpawns(npcID)
             if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
               hasObjectiveInZone = true
-              if status == "InProgress" or dist >= 999 then
+              if (status == "InProgress" and not isObjDone) or dist >= 999 then
                 dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
               end
-              if status == "InProgress" then
+              if status == "InProgress" and not isObjDone then
                 CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
               end
             end
@@ -1250,13 +1271,16 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
         for _, gameObj in ipairs(obj[2]) do
           local objID = type(gameObj) == "table" and gameObj[1]
           if objID then
+            local oLabel = (type(gameObj) == "table" and type(gameObj[2]) == "string" and gameObj[2] ~= "" and gameObj[2])
+              or DB:GetObjectName(objID)
+            local isObjDone = (status == "InProgress") and IsObjectiveDone(oLabel)
             local spawns = DB:GetObjectSpawns(objID)
             if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
               hasObjectiveInZone = true
-              if status == "InProgress" or dist >= 999 then
+              if (status == "InProgress" and not isObjDone) or dist >= 999 then
                 dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
               end
-              if status == "InProgress" then
+              if status == "InProgress" and not isObjDone then
                 CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
               end
             end
@@ -1268,6 +1292,9 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
         for _, item in ipairs(obj[3]) do
           local itemID = type(item) == "table" and item[1]
           if itemID then
+            local iLabel = (type(item) == "table" and type(item[2]) == "string" and item[2] ~= "" and item[2])
+              or DB:GetItemName(itemID)
+            local isObjDone = (status == "InProgress") and IsObjectiveDone(iLabel)
             local droppers = DB:GetItemDropNpcs(itemID)
             if type(droppers) == "table" then
               for _, npcID in ipairs(droppers) do
@@ -1276,10 +1303,10 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
                 local spawns = DB:GetNpcSpawns(idVal)
                 if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
                   hasObjectiveInZone = true
-                  if status == "InProgress" or dist >= 999 then
+                  if (status == "InProgress" and not isObjDone) or dist >= 999 then
                     dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
                   end
-                  if status == "InProgress" then
+                  if status == "InProgress" and not isObjDone then
                     CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
                   end
                 end
@@ -1291,10 +1318,10 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
                 local spawns = DB:GetObjectSpawns(objID)
                 if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
                   hasObjectiveInZone = true
-                  if status == "InProgress" or dist >= 999 then
+                  if (status == "InProgress" and not isObjDone) or dist >= 999 then
                     dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
                   end
-                  if status == "InProgress" then
+                  if status == "InProgress" and not isObjDone then
                     CollectZoneCoords(spawns, targetAreaID, targetUiMapID, mapCoords)
                   end
                 end
@@ -1886,28 +1913,31 @@ end
 
 local function IsCardWithinProximity(card, px, py, pCont, pwx, pwy)
   if not card then return false end
-  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy) then
-    return true
-  end
-  if not (pCont and pwx and pwy) and px and py and type(card.minDist) == "number" and card.minDist <= PROXIMITY_MAP_RADIUS then
-    return true
-  end
-  if type(card.orderedQuests) == "table" then
+  if type(card.orderedQuests) == "table" and #card.orderedQuests > 0 then
     for _, q in ipairs(card.orderedQuests) do
-      local qMapID = q.uiMapID or card.uiMapID
-      if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy) then
-        return true
-      end
-      if type(q.mapCoords) == "table" and #q.mapCoords > 0 then
-        for _, pt in ipairs(q.mapCoords) do
-          if pt and pt.x and pt.y then
-            if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
-              return true
+      if q and q.status ~= "Completed" then
+        local qMapID = q.uiMapID or card.uiMapID
+        if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy) then
+          return true
+        end
+        if type(q.mapCoords) == "table" and #q.mapCoords > 0 then
+          for _, pt in ipairs(q.mapCoords) do
+            if pt and pt.x and pt.y then
+              if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+                return true
+              end
             end
           end
         end
       end
     end
+    return false
+  end
+  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy) then
+    return true
+  end
+  if not (pCont and pwx and pwy) and px and py and type(card.minDist) == "number" and card.minDist <= PROXIMITY_MAP_RADIUS then
+    return true
   end
   return false
 end
