@@ -22,6 +22,7 @@ local DEFAULTS = {
   fontSize = 12,
   selectedZoneAreaID = 0,
   selectedDungeonAreaID = 0,
+  selectedDungeonByChar = {},
   viewMode = "zone",
   hideChainNext = false,
   showGreyQuests = true,
@@ -70,6 +71,9 @@ function Flow:InitDB()
   if type(TheFlowDB.eliteMobCatalog) ~= "table" then
     TheFlowDB.eliteMobCatalog = {}
   end
+  if type(TheFlowDB.selectedDungeonByChar) ~= "table" then
+    TheFlowDB.selectedDungeonByChar = {}
+  end
   -- Expand the quest list window by default on world entry
   TheFlowDB.collapsed = false
   TheFlowDB.autoCollapsed = false
@@ -95,6 +99,22 @@ local function GetCurrentCharacterKey()
     return name .. "-" .. realm
   end
   return name
+end
+
+function Flow:GetSelectedDungeonAreaID()
+  if type(TheFlowDB.selectedDungeonByChar) == "table" then
+    local val = tonumber(TheFlowDB.selectedDungeonByChar[GetCurrentCharacterKey()])
+    if val and val > 0 then
+      return val
+    end
+  end
+  return 0
+end
+
+function Flow:SetSelectedDungeonAreaID(areaID)
+  TheFlowDB.selectedDungeonByChar = TheFlowDB.selectedDungeonByChar or {}
+  local id = tonumber(areaID) or 0
+  TheFlowDB.selectedDungeonByChar[GetCurrentCharacterKey()] = (id > 0) and id or nil
 end
 
 local activeQuestMap = {}

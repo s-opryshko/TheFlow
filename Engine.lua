@@ -298,8 +298,10 @@ local function IsQuestEligible(q, allowReturningPreQuests)
   if not MatchesQuestTypeSettings(q) then return false end
 
   if not isActive then
-    if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
-      return false
+    if not (isDungeonMode and DB:IsQuestDungeon(q)) then
+      if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
+        return false
+      end
     end
 
     if type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" and #q.startedBy[1] > 0 then
@@ -2060,7 +2062,7 @@ function Flow:BuildQuestCards()
   local candCount = 0
 
   if isDungeonMode then
-    local selectedDungeonID = tonumber(TheFlowDB.selectedDungeonAreaID) or 0
+    local selectedDungeonID = self:GetSelectedDungeonAreaID()
     if selectedDungeonID <= 0 then
       return {}, L.SELECT_DUNGEON, #allIDs, 0, false
     end
@@ -2071,9 +2073,76 @@ function Flow:BuildQuestCards()
       selectedDungeonID, dungeonUiMapID, dungeonName, dpx, dpy, allIDs, false, 0, 1
     )
     candCount = dCand or 0
+    local function CollectPrereqChain(rootQuest, outList, seenIDs, depth)
+      if not rootQuest or (depth or 0) > 10 then return end
+      local prereqIDs = {}
+      if type(rootQuest.parentQuest) == "number" and rootQuest.parentQuest > 0 then
+        prereqIDs[#prereqIDs + 1] = rootQuest.parentQuest
+      end
+      if type(rootQuest.preQuestSingle) == "table" then
+        for _, pid in ipairs(rootQuest.preQuestSingle) do
+          if type(pid) == "number" and pid > 0 then
+            prereqIDs[#prereqIDs + 1] = pid
+          end
+        end
+      end
+      if type(rootQuest.preQuestGroup) == "table" then
+        for _, pid in ipairs(rootQuest.preQuestGroup) do
+          if type(pid) == "number" and pid > 0 then
+            prereqIDs[#prereqIDs + 1] = pid
+          end
+        end
+      end
+      for _, pid in ipairs(prereqIDs) do
+        if not seenIDs[pid] and not IsQuestCompleted(pid) then
+          local pq = DB:GetQuest(pid)
+          if pq then
+            seenIDs[pid] = true
+            CollectPrereqChain(pq, outList, seenIDs, (depth or 0) + 1)
+            local st = GetQuestStatus(pq, true)
+            local pStep, pRoot = ResolveChainInfo(pq.id)
+            outList[#outList + 1] = {
+              questID = pq.id,
+              questData = pq,
+              name = pq.name,
+              level = pq.level,
+              status = st,
+              isChainPreview = (st == "ChainLocked"),
+              isPrereqStep = true,
+              killMobs = {},
+              giverKeys = {},
+              takerKeys = {},
+              chainMobs = {},
+              laterChainMobs = {},
+              starterLabel = ResolveQuestStarterLabel(pq, selectedDungeonID, dungeonUiMapID),
+              finisherLabel = ResolveQuestFinisherLabel(pq, selectedDungeonID, dungeonUiMapID),
+              objectives = BuildQuestObjectivesList(pq, st),
+              fullObjectives = BuildFullObjectivesLines(pq),
+              dropSources = BuildQuestDropSources(pq, selectedDungeonID, dungeonUiMapID),
+              dist = 999,
+              chainStep = pStep or 1,
+              chainRootID = pRoot or pq.id,
+              uiMapID = dungeonUiMapID,
+              zoneName = dungeonName,
+              isNearbyZone = false,
+              hopDistance = 0,
+              zoneTierPriority = 1,
+              mapCoords = {},
+            }
+          end
+        end
+      end
+    end
+
     for _, g in ipairs(dungeonGroups) do
       if FilterIgnoredQuests(g) then
         local filteredQuests = {}
+        local seenInCard = {}
+        for _, qEntry in ipairs(g.orderedQuests or {}) do
+          if qEntry.questID then
+            seenInCard[qEntry.questID] = true
+          end
+        end
         local allCompleted = true
         for _, qEntry in ipairs(g.orderedQuests or {}) do
           local keep = true
@@ -2084,6 +2153,9 @@ function Flow:BuildQuestCards()
             end
           end
           if keep then
+            if qEntry.status ~= "Completed" and qEntry.questData then
+              CollectPrereqChain(qEntry.questData, filteredQuests, seenInCard, 0)
+            end
             filteredQuests[#filteredQuests + 1] = qEntry
             if qEntry.status ~= "Completed" then
               allCompleted = false

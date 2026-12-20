@@ -1696,14 +1696,22 @@ function Flow:CreateUI()
         UIDropDownMenu_AddButton(hdr, level)
       end
 
+      local searchInfo = UIDropDownMenu_CreateInfo()
+      searchInfo.text = "|cffffd100" .. (SEARCH or "Search") .. "...|r"
+      searchInfo.notCheckable = true
+      searchInfo.func = function()
+        Flow:ToggleDungeonSearchFrame()
+      end
+      UIDropDownMenu_AddButton(searchInfo, level)
+
       for i = startIdx, endIdx do
         local dungeon = dungeons[i]
         local areaID = dungeon.areaID
         local info = UIDropDownMenu_CreateInfo()
         info.text = dungeon.name
-        info.checked = tonumber(TheFlowDB.selectedDungeonAreaID) == areaID
+        info.checked = Flow:GetSelectedDungeonAreaID() == areaID
         info.func = function()
-          TheFlowDB.selectedDungeonAreaID = areaID
+          Flow:SetSelectedDungeonAreaID(areaID)
           Flow:Refresh(false, false)
         end
         UIDropDownMenu_AddButton(info, level)
@@ -2461,7 +2469,9 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   elseif q.status == "TurnIn" then
     statusIcon = "|TInterface\\GossipFrame\\ActiveQuestIcon:14:14|t "
   end
-  lines[#lines + 1] = string.format("%s%s%s[%d] %s%s|r%s", statusPrefix, statusIcon, titleColor, q.level or 0, q.name or "", chainSuffix, zoneBadge)
+  local isDungeonQuest = (q.questData and DB:IsQuestDungeon(q.questData)) or false
+  local levelTag = isDungeonQuest and string.format("%dD", q.level or 0) or tostring(q.level or 0)
+  lines[#lines + 1] = string.format("%s%s%s[%s] %s%s|r%s", statusPrefix, statusIcon, titleColor, levelTag, q.name or "", chainSuffix, zoneBadge)
 
   if isCompleted or (not isPassiveCard and not isNotTaken and q.status ~= "TurnIn") then
     local objList = q.objectives or {}
@@ -2777,7 +2787,7 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
     self.modeBtn:SetText(TheFlowDB.viewMode == "dungeon" and L.DUNGEON_LABEL or L.ZONE_LABEL)
   end
   if TheFlowDB.viewMode == "dungeon" then
-    local selectedDungeonID = tonumber(TheFlowDB.selectedDungeonAreaID) or 0
+    local selectedDungeonID = self:GetSelectedDungeonAreaID()
     if selectedDungeonID > 0 then
       UIDropDownMenu_SetText(self.zoneDropdown, DB:GetZoneDisplayName(selectedDungeonID))
     else
@@ -3115,6 +3125,120 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
       card:SetPoint("TOPLEFT", questMobInfoCards[idx - 1], "BOTTOMLEFT", 0, -4)
     end
     card:Show()
+  end
+end
+
+function Flow:ToggleDungeonSearchFrame()
+  if not self.dungeonSearchFrame then
+    local frame = CreateFrame("Frame", "TheFlowDungeonSearchFrame", UIParent, "BackdropTemplate")
+    frame:SetSize(280, 320)
+    frame:SetPoint("CENTER")
+    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    if frame.SetBackdrop then
+      frame:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+      })
+      frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+      frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    end
+    frame:Hide()
+
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 12, -10)
+    title:SetText("|cffffd100" .. (L.DUNGEON_LABEL or "Dungeon") .. " - " .. (SEARCH or "Search") .. "|r")
+
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", -3, -3)
+
+    local searchBox = CreateFrame("EditBox", "TheFlowDungeonSearchBox", frame, "InputBoxTemplate")
+    searchBox:SetSize(244, 22)
+    searchBox:SetPoint("TOPLEFT", 18, -36)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetScript("OnEscapePressed", function(eb)
+      eb:ClearFocus()
+      frame:Hide()
+    end)
+    frame.searchBox = searchBox
+
+    local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -66)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 12)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(232, 20)
+    scroll:SetScrollChild(content)
+    frame.scroll = scroll
+    frame.content = content
+    frame.rows = {}
+
+    local function renderResults()
+      local query = string.lower(searchBox:GetText() or "")
+      query = query:match("^%s*(.-)%s*$") or ""
+      local dungeons = DB:GetAvailableDungeons()
+      local matches = {}
+      for _, d in ipairs(dungeons) do
+        if query == "" or (type(d.name) == "string" and string.lower(d.name):find(query, 1, true)) then
+          matches[#matches + 1] = d
+        end
+      end
+
+      for _, row in ipairs(frame.rows) do
+        row:Hide()
+      end
+
+      local currentID = Flow:GetSelectedDungeonAreaID()
+      for i, d in ipairs(matches) do
+        local row = frame.rows[i]
+        if not row then
+          row = CreateFrame("Button", nil, content)
+          row:SetSize(230, 20)
+          row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+          row.hl:SetAllPoints()
+          row.hl:SetColorTexture(1, 0.82, 0.15, 0.18)
+          row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+          row.text:SetPoint("LEFT", 4, 0)
+          row.text:SetWidth(222)
+          row.text:SetJustifyH("LEFT")
+          row:SetScript("OnClick", function(btn)
+            if btn.areaID then
+              Flow:SetSelectedDungeonAreaID(btn.areaID)
+              Flow:Refresh(false, false)
+              frame:Hide()
+            end
+          end)
+          frame.rows[i] = row
+        end
+        row.areaID = d.areaID
+        row.text:SetText((d.areaID == currentID and "|cffffd100" or "|cffe6e6e6") .. d.name .. "|r")
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * 21)
+        row:Show()
+      end
+      content:SetHeight(math.max(20, #matches * 21))
+      scroll:SetVerticalScroll(0)
+    end
+
+    searchBox:SetScript("OnTextChanged", renderResults)
+    frame:SetScript("OnShow", function()
+      searchBox:SetText("")
+      renderResults()
+      searchBox:SetFocus()
+    end)
+    self.dungeonSearchFrame = frame
+  end
+
+  if self.dungeonSearchFrame:IsShown() then
+    self.dungeonSearchFrame:Hide()
+  else
+    self.dungeonSearchFrame:Show()
   end
 end
 
