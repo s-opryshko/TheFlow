@@ -241,7 +241,7 @@ local function GetCreatureIDFromGUID(guid)
 end
 
 local function IsDragonRank(rank)
-  return rank == 2 or rank == 4
+  return rank == 1 or rank == 2 or rank == 3 or rank == 4
 end
 
 function Flow:SeedEliteMobCatalogFromDB(force, onDone)
@@ -318,9 +318,6 @@ function Flow:SeedEliteMobCatalogFromDB(force, onDone)
             end
           end
         end
-      elseif TheFlowDB.eliteMobCatalog[npcID] ~= nil then
-        TheFlowDB.eliteMobCatalog[npcID] = nil
-        updated = true
       end
     end
     index = stop + 1

@@ -783,6 +783,10 @@ function DB:GetNpcSpawns(npcID)
           end
           if #pts > 0 then
             converted[uiMapID] = pts
+            local areaID = self:GetAreaID(uiMapID)
+            if areaID and areaID > 0 and areaID ~= uiMapID and not converted[areaID] then
+              converted[areaID] = pts
+            end
           end
         end
       end
@@ -840,37 +844,21 @@ function DB:GetAllNpcIDs()
   end
 
   local npcDB = self.NpcDB or _G.NpcDB
-  if type(npcDB) == "table" and type(npcDB.GetAllIds) == "function" then
-    local ok, res = pcall(npcDB.GetAllIds)
-    if ok and type(res) == "table" then
-      for k, v in pairs(res) do
-        local nid = (type(v) == "number") and v or k
-        if type(nid) == "number" and not seen[nid] then
-          seen[nid] = true
-          ids[#ids + 1] = nid
+  if type(npcDB) == "table" then
+    if type(npcDB.GetAllIds) == "function" then
+      local ok, res = pcall(npcDB.GetAllIds)
+      if ok and type(res) == "table" then
+        for k, v in pairs(res) do
+          local nid = (type(v) == "number") and v or k
+          if type(nid) == "number" and not seen[nid] then
+            seen[nid] = true
+            ids[#ids + 1] = nid
+          end
         end
       end
     end
-  end
-
-  if #ids == 0 and type(self.qdb) == "table" then
-    addFromTable(self.qdb.NpcPointers)
-    addFromTable(self.qdb.npcData)
-    addFromTable(self.qdb.npcDataOverrides)
-  end
-  if #ids == 0 then
-    addFromTable(self.rawNpcData)
-  end
-
-  if #ids == 0 and type(_G.QuestieDB) == "table" then
-    addFromTable(_G.QuestieDB.NpcPointers)
-    addFromTable(_G.QuestieDB.npcData)
-    addFromTable(_G.QuestieDB.npcDataOverrides)
-  end
-
-  if #ids == 0 and type(npcDB) == "table" then
     addFromTable(npcDB.npcData)
-    if #ids == 0 and type(npcDB.AllIds) == "function" then
+    if type(npcDB.AllIds) == "function" then
       local ok, res = pcall(npcDB.AllIds)
       if ok and type(res) == "table" then
         for k, v in pairs(res) do
@@ -884,8 +872,24 @@ function DB:GetAllNpcIDs()
     end
   end
 
-  if type(_G.ForeverDB) == "table" and type(_G.ForeverDB.rarenpc) == "table" then
+  if type(self.qdb) == "table" then
+    addFromTable(self.qdb.NpcPointers)
+    addFromTable(self.qdb.npcData)
+    addFromTable(self.qdb.npcDataOverrides)
+  end
+
+  addFromTable(self.rawNpcData)
+
+  if type(_G.QuestieDB) == "table" then
+    addFromTable(_G.QuestieDB.NpcPointers)
+    addFromTable(_G.QuestieDB.npcData)
+    addFromTable(_G.QuestieDB.npcDataOverrides)
+  end
+
+  if type(_G.ForeverDB) == "table" then
     addFromTable(_G.ForeverDB.rarenpc)
+    addFromTable(_G.ForeverDB.npc)
+    addFromTable(_G.ForeverDB.npcs)
   end
 
   if #ids > 0 then
@@ -989,6 +993,12 @@ function DB:GetNpcInfo(npcID)
   info.minLevel = info.minLevel or readField("minLevel", 4)
   info.maxLevel = info.maxLevel or readField("maxLevel", 5)
   info.zoneID = readField("zoneID", 9)
+  if not info.zoneID and type(info.spawns) == "table" then
+    local firstZoneID = next(info.spawns)
+    if type(firstZoneID) == "number" then
+      info.zoneID = self:GetAreaID(firstZoneID)
+    end
+  end
   info.questStarts = readField("questStarts", 10)
   info.questEnds = readField("questEnds", 11)
   info.factionID = readField("factionID", 12)
