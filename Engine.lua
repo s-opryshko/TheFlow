@@ -407,7 +407,7 @@ local function GetBestZoneCoordList(spawns, areaID, uiMapID)
   return nil
 end
 
-local function CollectZoneCoords(spawns, areaID, uiMapID, outCoords, maxItems)
+local function CollectZoneCoords(spawns, areaID, uiMapID, outCoords, maxItems, radius)
   local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
   if type(zoneCoords) ~= "table" then return end
   if maxItems and #zoneCoords > maxItems then return end
@@ -418,12 +418,18 @@ local function CollectZoneCoords(spawns, areaID, uiMapID, outCoords, maxItems)
         cx = cx * 100
         cy = cy * 100
       end
-      outCoords[#outCoords + 1] = { x = cx, y = cy }
+      local pt = { x = cx, y = cy }
+      if type(radius) == "number" and radius > 0 then
+        pt.radius = radius
+      elseif type(coord[3]) == "number" and coord[3] > 0 then
+        pt.radius = coord[3]
+      end
+      outCoords[#outCoords + 1] = pt
     end
   end
 end
 
-local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentBest, currentCoord)
+local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentBest, currentCoord, radius)
   local zoneCoords = GetBestZoneCoordList(spawns, areaID, uiMapID)
   if type(zoneCoords) ~= "table" then
     return currentBest, currentCoord
@@ -437,8 +443,11 @@ local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentB
         cx = cx * 100
         cy = cy * 100
       end
+      local ptRadius = (type(radius) == "number" and radius > 0 and radius)
+        or (type(coord[3]) == "number" and coord[3] > 0 and coord[3])
+        or nil
       if not bestPt then
-        bestPt = { x = cx, y = cy }
+        bestPt = { x = cx, y = cy, radius = ptRadius }
       end
       if px and py then
         local dx = cx - px
@@ -446,7 +455,7 @@ local function CalcMinDistAndBestCoord(spawns, areaID, uiMapID, px, py, currentB
         local d = math.sqrt(dx * dx + dy * dy)
         if d < best then
           best = d
-          bestPt = { x = cx, y = cy }
+          bestPt = { x = cx, y = cy, radius = ptRadius }
         end
       end
     end
@@ -948,22 +957,6 @@ local function BuildGroupKey(members)
   return "G:" .. table.concat(ids, "_")
 end
 
-function Flow:IsCardPassive(cardKey)
-  if not cardKey or type(TheFlowDB.inactiveCards) ~= "table" then return false end
-  return TheFlowDB.inactiveCards[cardKey] and true or false
-end
-
-function Flow:ToggleCardPassive(cardKey)
-  if not cardKey then return end
-  TheFlowDB.inactiveCards = TheFlowDB.inactiveCards or {}
-  if TheFlowDB.inactiveCards[cardKey] then
-    TheFlowDB.inactiveCards[cardKey] = nil
-  else
-    TheFlowDB.inactiveCards[cardKey] = true
-  end
-  self:Refresh(false, false)
-end
-
 function Flow:RebuildIgnoredQuestIndex()
   local ignoredQuestIDs = {}
   for key, record in pairs(TheFlowDB.ignoredCards or {}) do
@@ -1350,21 +1343,46 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       dist, bestCoord = nd, nb
     end
 
-    -- Extra objectives (explicit coordinates)
+    -- Extra objectives (explicit coordinates / area radius / move-to objectives)
     if type(q.extraObjectives) == "table" then
       for _, extra in ipairs(q.extraObjectives) do
         if type(extra) == "table" and type(extra[1]) == "table" then
+          local eLabel = (type(extra[3]) == "string" and extra[3] ~= "") and extra[3] or nil
+          local isObjDone = (status == "InProgress") and eLabel and IsObjectiveDone(eLabel)
+          local eRadius = (type(extra[4]) == "number" and extra[4] > 0 and extra[4])
+            or (type(extra.radius) == "number" and extra.radius > 0 and extra.radius)
+            or nil
           for zoneID, coords in pairs(extra[1]) do
-            if (zoneID == targetAreaID or zoneID == targetUiMapID) and type(coords) == "table" then
+            local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
+            if (zoneID == targetAreaID or zoneID == targetUiMapID or (targetUiMapID and zMapID == targetUiMapID)) and type(coords) == "table" then
               hasObjectiveInZone = true
-              local fakeSpawns = { [zoneID] = coords }
-              if status == "InProgress" or dist >= 999 then
-                dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+              local fakeSpawns = { [targetAreaID > 0 and targetAreaID or zoneID] = coords }
+              if (status == "InProgress" and not isObjDone) or dist >= 999 then
+                dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord, eRadius)
               end
-              if status == "InProgress" then
-                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords)
+              if status == "InProgress" and not isObjDone then
+                CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords, nil, eRadius)
               end
             end
+          end
+        end
+      end
+    end
+
+    -- Trigger-end / exploration objectives (e.g., quest 870 "The Forgotten Pools")
+    if type(q.triggerEnd) == "table" and type(q.triggerEnd[2]) == "table" then
+      local tLabel = (type(q.triggerEnd[1]) == "string" and q.triggerEnd[1] ~= "") and q.triggerEnd[1] or nil
+      local isObjDone = (status == "InProgress") and tLabel and IsObjectiveDone(tLabel)
+      for zoneID, coords in pairs(q.triggerEnd[2]) do
+        local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
+        if (zoneID == targetAreaID or zoneID == targetUiMapID or (targetUiMapID and zMapID == targetUiMapID)) and type(coords) == "table" then
+          hasObjectiveInZone = true
+          local fakeSpawns = { [targetAreaID > 0 and targetAreaID or zoneID] = coords }
+          if (status == "InProgress" and not isObjDone) or dist >= 999 then
+            dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
+          end
+          if status == "InProgress" and not isObjDone then
+            CollectZoneCoords(fakeSpawns, targetAreaID, targetUiMapID, mapCoords)
           end
         end
       end
@@ -1494,6 +1512,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       bestCoord = bestCoord or (mapCoords and mapCoords[1]),
       chainStep = chainStep,
       chainRootID = chainRootID,
+      areaID = targetAreaID,
       uiMapID = targetUiMapID,
       zoneName = targetZoneName,
       isNearbyZone = isNearbyZone and true or false,
@@ -1604,6 +1623,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
           dist = 999,
           chainStep = stepIdx or 1,
           chainRootID = rootID or sq.id,
+          areaID = targetAreaID,
           uiMapID = targetUiMapID,
           zoneName = targetZoneName,
           isNearbyZone = isNearbyZone and true or false,
@@ -1789,7 +1809,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       categoryTag = categoryTag,
       cardKey = cardKey,
       sharedMobIDs = (#members >= 2 and next(sharedMobIDs) ~= nil) and sharedMobIDs or nil,
-      isUserPassive = self:IsCardPassive(cardKey),
     }
   end
 
@@ -1894,22 +1913,135 @@ end
 local PROXIMITY_MAP_RADIUS = 12.0
 local PROXIMITY_WORLD_YARDS = 160.0
 
-local function IsPointWithinProximity(uiMapID, tx, ty, px, py, pCont, pwx, pwy)
+local function IsPointWithinProximity(uiMapID, tx, ty, px, py, pCont, pwx, pwy, customRadius)
   if not tx or not ty then return false end
+  local mapRadius = (type(customRadius) == "number" and customRadius > 0) and math.max(PROXIMITY_MAP_RADIUS, customRadius) or PROXIMITY_MAP_RADIUS
+  local worldRadius = (type(customRadius) == "number" and customRadius > 0) and math.max(PROXIMITY_WORLD_YARDS, customRadius) or PROXIMITY_WORLD_YARDS
   if pCont and pwx and pwy and uiMapID then
     local gCont, gx, gy = MapPosToWorld(uiMapID, tx, ty)
     if pCont == gCont and gx and gy then
       local wDist = math.sqrt((gx - pwx) ^ 2 + (gy - pwy) ^ 2)
-      return wDist <= PROXIMITY_WORLD_YARDS
+      return wDist <= worldRadius
     end
   end
   if px and py then
     local dx = tx - px
     local dy = ty - py
-    if math.sqrt(dx * dx + dy * dy) <= PROXIMITY_MAP_RADIUS then
+    if math.sqrt(dx * dx + dy * dy) <= mapRadius then
       return true
     end
   end
+  return false
+end
+
+local function AreObjectiveSpawnsWithinProximity(qEntry, fallbackMapID, px, py, pCont, pwx, pwy)
+  local qData = qEntry and qEntry.questData
+  if not qData or qEntry.status ~= "InProgress" then
+    return false
+  end
+  local qMapID = qEntry.uiMapID or fallbackMapID
+  local qAreaID = qEntry.areaID or (qMapID and DB.GetAreaID and DB:GetAreaID(qMapID)) or 0
+  local liveObj = activeQuestMap[qData.id] and activeQuestMap[qData.id].liveObjectives
+
+  local function IsLiveDone(label)
+    if type(liveObj) ~= "table" or type(label) ~= "string" or label == "" then
+      return false
+    end
+    local needle = label:lower()
+    for _, live in ipairs(liveObj) do
+      if live.done and type(live.text) == "string" and live.text:lower():find(needle, 1, true) then
+        return true
+      end
+    end
+    return false
+  end
+
+  local obj = qData.objectives
+  -- Check object interaction objectives (obj[2])
+  if type(obj) == "table" and type(obj[2]) == "table" then
+    for _, gameObj in ipairs(obj[2]) do
+      local objID = type(gameObj) == "table" and gameObj[1]
+      if objID then
+        local oLabel = (type(gameObj) == "table" and type(gameObj[2]) == "string" and gameObj[2] ~= "" and gameObj[2])
+          or DB:GetObjectName(objID)
+        if not IsLiveDone(oLabel) then
+          local spawns = DB:GetObjectSpawns(objID)
+          local zoneCoords = GetBestZoneCoordList(spawns, qAreaID, qMapID)
+          if type(zoneCoords) == "table" then
+            for _, coord in ipairs(zoneCoords) do
+              if type(coord) == "table" and coord[1] and coord[2] then
+                local cx, cy = coord[1], coord[2]
+                if cx <= 1.0 and cy <= 1.0 then
+                  cx = cx * 100
+                  cy = cy * 100
+                end
+                if IsPointWithinProximity(qMapID, cx, cy, px, py, pCont, pwx, pwy) then
+                  return true
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- Check coordinate-radius / move-to extraObjectives
+  if type(qData.extraObjectives) == "table" then
+    for _, extra in ipairs(qData.extraObjectives) do
+      if type(extra) == "table" and type(extra[1]) == "table" then
+        local eLabel = (type(extra[3]) == "string" and extra[3] ~= "") and extra[3] or nil
+        if not (eLabel and IsLiveDone(eLabel)) then
+          local eRadius = (type(extra[4]) == "number" and extra[4] > 0 and extra[4])
+            or (type(extra.radius) == "number" and extra.radius > 0 and extra.radius)
+            or nil
+          for zoneID, coords in pairs(extra[1]) do
+            local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
+            if (zoneID == qAreaID or zoneID == qMapID or (qMapID and zMapID == qMapID)) and type(coords) == "table" then
+              for _, coord in ipairs(coords) do
+                if type(coord) == "table" and coord[1] and coord[2] then
+                  local cx, cy = coord[1], coord[2]
+                  if cx <= 1.0 and cy <= 1.0 then
+                    cx = cx * 100
+                    cy = cy * 100
+                  end
+                  local ptRadius = eRadius or (type(coord[3]) == "number" and coord[3] > 0 and coord[3]) or nil
+                  if IsPointWithinProximity(qMapID, cx, cy, px, py, pCont, pwx, pwy, ptRadius) then
+                    return true
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- Check trigger-end / exploration objectives (e.g., quest 870 "The Forgotten Pools")
+  if type(qData.triggerEnd) == "table" and type(qData.triggerEnd[2]) == "table" then
+    local tLabel = (type(qData.triggerEnd[1]) == "string" and qData.triggerEnd[1] ~= "") and qData.triggerEnd[1] or nil
+    if not (tLabel and IsLiveDone(tLabel)) then
+      for zoneID, coords in pairs(qData.triggerEnd[2]) do
+        local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
+        if (zoneID == qAreaID or zoneID == qMapID or (qMapID and zMapID == qMapID)) and type(coords) == "table" then
+          for _, coord in ipairs(coords) do
+            if type(coord) == "table" and coord[1] and coord[2] then
+              local cx, cy = coord[1], coord[2]
+              if cx <= 1.0 and cy <= 1.0 then
+                cx = cx * 100
+                cy = cy * 100
+              end
+              if IsPointWithinProximity(qMapID, cx, cy, px, py, pCont, pwx, pwy, coord[3]) then
+                return true
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   return false
 end
 
@@ -1919,23 +2051,26 @@ local function IsCardWithinProximity(card, px, py, pCont, pwx, pwy)
     for _, q in ipairs(card.orderedQuests) do
       if q and q.status ~= "Completed" then
         local qMapID = q.uiMapID or card.uiMapID
-        if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy) then
+        if q.bestCoord and IsPointWithinProximity(qMapID, q.bestCoord.x, q.bestCoord.y, px, py, pCont, pwx, pwy, q.bestCoord.radius) then
           return true
         end
         if type(q.mapCoords) == "table" and #q.mapCoords > 0 then
           for _, pt in ipairs(q.mapCoords) do
             if pt and pt.x and pt.y then
-              if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+              if IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy, pt.radius) then
                 return true
               end
             end
           end
         end
+        if AreObjectiveSpawnsWithinProximity(q, card.uiMapID, px, py, pCont, pwx, pwy) then
+          return true
+        end
       end
     end
     return false
   end
-  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy) then
+  if card.routePoint and IsPointWithinProximity(card.uiMapID, card.routePoint.x, card.routePoint.y, px, py, pCont, pwx, pwy, card.routePoint.radius) then
     return true
   end
   if not (pCont and pwx and pwy) and px and py and type(card.minDist) == "number" and card.minDist <= PROXIMITY_MAP_RADIUS then
@@ -2035,15 +2170,18 @@ end
 local function IsQuestEntryWithinProximity(qEntry, fallbackMapID, px, py, pCont, pwx, pwy)
   if not qEntry then return false end
   local qMapID = qEntry.uiMapID or fallbackMapID
-  if qEntry.bestCoord and IsPointWithinProximity(qMapID, qEntry.bestCoord.x, qEntry.bestCoord.y, px, py, pCont, pwx, pwy) then
+  if qEntry.bestCoord and IsPointWithinProximity(qMapID, qEntry.bestCoord.x, qEntry.bestCoord.y, px, py, pCont, pwx, pwy, qEntry.bestCoord.radius) then
     return true
   end
   if type(qEntry.mapCoords) == "table" then
     for _, pt in ipairs(qEntry.mapCoords) do
-      if pt and pt.x and pt.y and IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy) then
+      if pt and pt.x and pt.y and IsPointWithinProximity(qMapID, pt.x, pt.y, px, py, pCont, pwx, pwy, pt.radius) then
         return true
       end
     end
+  end
+  if AreObjectiveSpawnsWithinProximity(qEntry, fallbackMapID, px, py, pCont, pwx, pwy) then
+    return true
   end
   return false
 end
@@ -2122,6 +2260,7 @@ function Flow:BuildQuestCards()
               dist = 999,
               chainStep = pStep or 1,
               chainRootID = pRoot or pq.id,
+              areaID = selectedDungeonID,
               uiMapID = dungeonUiMapID,
               zoneName = dungeonName,
               isNearbyZone = false,
@@ -2168,8 +2307,8 @@ function Flow:BuildQuestCards()
           g.isCompleted = allCompleted
           g.inProximity = playerInDungeon and IsCardWithinProximity(g, dpx, dpy, dpCont, dpwx, dpwy) or false
           g.sortDist = g.minDist or 999
-          g.isActive = not g.isUserPassive and not g.isCompleted
-          g.isPassive = (g.isUserPassive or g.isCompleted) and true or false
+          g.isActive = not g.isCompleted
+          g.isPassive = g.isCompleted and true or false
           cards[#cards + 1] = g
         end
       end
@@ -2178,9 +2317,6 @@ function Flow:BuildQuestCards()
     table.sort(cards, function(a, b)
       if a.isCompleted ~= b.isCompleted then
         return not a.isCompleted
-      end
-      if a.isUserPassive ~= b.isUserPassive then
-        return not a.isUserPassive
       end
       local ca = customOrder[a.cardKey]
       local cb = customOrder[b.cardKey]
@@ -2291,9 +2427,6 @@ function Flow:BuildQuestCards()
   end
 
   table.sort(cards, function(a, b)
-    if a.isUserPassive ~= b.isUserPassive then
-      return not a.isUserPassive
-    end
     if (a.hopDistance or 0) ~= (b.hopDistance or 0) then
       return (a.hopDistance or 0) < (b.hopDistance or 0)
     end
@@ -2312,7 +2445,7 @@ function Flow:BuildQuestCards()
   end)
 
   for _, card in ipairs(cards) do
-    if not card.isUserPassive and card.inProximity then
+    if card.inProximity then
       card.isActive = true
       card.isPassive = false
     else
