@@ -99,6 +99,8 @@ local LOCALE_STRINGS = {
     DB_NOT_FOUND = "|cffffd100[The Flow]|r Quest ID %d not found in QuestieDB.",
     DB_RECORD_HDR = "|cffffd100QuestieDB Record|r",
     DB_RECORD_CHAT = "|cffffd100[The Flow — QuestieDB Record]|r\n",
+    TOOLTIP_USED_IN = "Is used in:",
+    TOOLTIP_NEEDED_FOR = "Is needed for:",
   },
   ruRU = {
     FROM = "От: %s",
@@ -192,6 +194,8 @@ local LOCALE_STRINGS = {
     DB_NOT_FOUND = "|cffffd100[The Flow]|r Задание ID %d не найдено в QuestieDB.",
     DB_RECORD_HDR = "|cffffd100Запись QuestieDB|r",
     DB_RECORD_CHAT = "|cffffd100[The Flow — Запись QuestieDB]|r\n",
+    TOOLTIP_USED_IN = "Используется в:",
+    TOOLTIP_NEEDED_FOR = "Нужно для:",
   },
 }
 

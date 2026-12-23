@@ -1180,3 +1180,94 @@ if type(_G.MapUtil) == "table" and type(_G.MapUtil.MapShouldShowWorldQuestFilter
     return false
   end
 end
+
+-- ============================================================================
+-- Item Tooltip Augmentation ("Is used in:" & "Is needed for:")
+-- ============================================================================
+
+local function ExtractItemIDFromLink(link)
+  if type(link) ~= "string" then return nil end
+  local id = link:match("item:(%d+)")
+  return id and tonumber(id) or nil
+end
+
+local function ScanOpenTradeSkill()
+  if not GetTradeSkillLine or not GetNumTradeSkills or not GetTradeSkillInfo then return end
+  local profName = GetTradeSkillLine()
+  if not profName or profName == "" or profName == "UNKNOWN" then return end
+
+  TheFlowDB.recipeCatalog = TheFlowDB.recipeCatalog or {}
+  TheFlowDB.recipeCatalog[profName] = TheFlowDB.recipeCatalog[profName] or {}
+  local catalog = TheFlowDB.recipeCatalog[profName]
+
+  local numSkills = GetNumTradeSkills() or 0
+  for i = 1, numSkills do
+    local skillName, skillType = GetTradeSkillInfo(i)
+    if skillName and skillType ~= "header" and skillType ~= "subheader" then
+      local numReagents = (GetTradeSkillNumReagents and GetTradeSkillNumReagents(i)) or 0
+      if numReagents > 0 then
+        local reagents = {}
+        for r = 1, numReagents do
+          local rLink = GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i, r)
+          local rID = ExtractItemIDFromLink(rLink)
+          if rID then
+            reagents[#reagents + 1] = { rID }
+          end
+        end
+        if #reagents > 0 then
+          local existing = catalog[skillName]
+          local minLvl = (existing and existing.minLevel) or 1
+          catalog[skillName] = {
+            minLevel = minLvl,
+            reagents = reagents,
+          }
+        end
+      end
+    end
+  end
+
+  if DB and DB.ResetProfessionItemCache then
+    DB:ResetProfessionItemCache()
+  end
+end
+
+local tradeSkillScanFrame = CreateFrame("Frame")
+pcall(tradeSkillScanFrame.RegisterEvent, tradeSkillScanFrame, "TRADE_SKILL_SHOW")
+pcall(tradeSkillScanFrame.RegisterEvent, tradeSkillScanFrame, "TRADE_SKILL_LIST_UPDATE")
+tradeSkillScanFrame:SetScript("OnEvent", function()
+  pcall(ScanOpenTradeSkill)
+end)
+
+local function AppendItemUsageToTooltip(tooltip, data)
+  if not tooltip or tooltip:IsForbidden() then return end
+
+  local itemID = nil
+  if type(data) == "table" and type(data.id) == "number" and data.id > 0 then
+    itemID = data.id
+  elseif tooltip.GetItem then
+    local _, link = tooltip:GetItem()
+    itemID = ExtractItemIDFromLink(link)
+  end
+  if not itemID then return end
+
+  local usedIn = DB.GetProfessionsUsingItem and DB:GetProfessionsUsingItem(itemID) or nil
+  if not usedIn or #usedIn == 0 then return end
+
+  tooltip:AddLine(" ")
+  tooltip:AddLine("|cffffd100" .. (L.TOOLTIP_USED_IN or "Is used in:") .. "|r")
+  for _, entry in ipairs(usedIn) do
+    tooltip:AddLine(string.format("  %s (%d)", entry.name, entry.minLevel or 1), 0.90, 0.90, 0.90)
+  end
+
+  tooltip:Show()
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+    AppendItemUsageToTooltip(tooltip, data)
+  end)
+elseif GameTooltip and GameTooltip.HookScript then
+  GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
+    AppendItemUsageToTooltip(tooltip, nil)
+  end)
+end
