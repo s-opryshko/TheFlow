@@ -1149,193 +1149,82 @@ function DB:GetItemObjectDrops(itemID)
   return res
 end
 
-local questsByItemCache = nil
-local professionsByItemCache = nil
+-- Items used by any quest, indexed a few quests per frame to avoid a freeze
+local questItems = {}
+local indexStarted = false
+local QUESTS_PER_FRAME = 100
 
-function DB:BuildQuestsByItemIndex()
-  if questsByItemCache then return questsByItemCache end
-  questsByItemCache = {}
-  local questIDs = self:GetAllQuestIDs()
-  if not questIDs or #questIDs == 0 then
-    return questsByItemCache
+local function AddQuestItem(entry)
+  local itemID = type(entry) == "table" and entry[1] or entry
+  if type(itemID) == "number" and itemID > 0 then
+    questItems[itemID] = true
   end
+end
 
-  local function addLink(itemID, q)
-    if type(itemID) ~= "number" or itemID <= 0 or not q or not q.id then return end
-    local bucket = questsByItemCache[itemID]
-    if not bucket then
-      bucket = {}
-      questsByItemCache[itemID] = bucket
-    end
-    for _, existing in ipairs(bucket) do
-      if existing.id == q.id then return end
-    end
-    bucket[#bucket + 1] = {
-      id = q.id,
-      name = q.name or ("Quest #" .. tostring(q.id)),
-      level = tonumber(q.level) or tonumber(q.reqLevel) or 0,
+function DB:IsQuestItem(itemID)
+  return questItems[itemID] == true
+end
+
+-- QuestieDB's own QuestDB has the raw item objectives. Questie's quest objects
+-- (what DB:GetQuest may return) don't keep them in that form.
+local function QuestieDBReader()
+  local api = _G.QuestDB
+  if type(api) ~= "table" or type(api.GetAllIds) ~= "function" or type(api.Get) ~= "function" then
+    return nil
+  end
+  return api.GetAllIds(), function(questID)
+    return {
+      objectives = api.Get(questID, "objectives"),
+      requiredSourceItems = api.Get(questID, "requiredSourceItems"),
+      sourceItemId = api.Get(questID, "sourceItemId"),
     }
   end
-
-  for _, questID in ipairs(questIDs) do
-    local q = self:GetQuest(questID)
-    if q then
-      -- Standard item objectives: objectives[3]
-      if type(q.objectives) == "table" and type(q.objectives[3]) == "table" then
-        for _, item in ipairs(q.objectives[3]) do
-          local itemID = type(item) == "table" and item[1] or item
-          addLink(itemID, q)
-        end
-      end
-      -- Required source items
-      if type(q.requiredSourceItems) == "table" then
-        for _, itemEntry in ipairs(q.requiredSourceItems) do
-          local srcID = type(itemEntry) == "table" and itemEntry[1] or itemEntry
-          addLink(srcID, q)
-        end
-      end
-      -- Single source item
-      if type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
-        addLink(q.sourceItemId, q)
-      end
-    end
-  end
-
-  for _, bucket in pairs(questsByItemCache) do
-    table.sort(bucket, function(a, b)
-      if a.level ~= b.level then return a.level < b.level end
-      return (a.name or "") < (b.name or "")
-    end)
-  end
-
-  return questsByItemCache
 end
 
-function DB:GetQuestsNeedingItem(itemID)
-  if type(itemID) ~= "number" or itemID <= 0 then return nil end
-  local index = self:BuildQuestsByItemIndex()
-  return index and index[itemID] or nil
+-- First item tied to a quest: objective item, then required or starting item
+function DB:GetQuestItemID(questID)
+  local _, readQuest = QuestieDBReader()
+  local q = readQuest and readQuest(questID) or self:GetQuest(questID)
+  if not q then return nil end
+  local function firstID(list)
+    local entry = type(list) == "table" and list[1]
+    local itemID = type(entry) == "table" and entry[1] or entry
+    return type(itemID) == "number" and itemID > 0 and itemID or nil
+  end
+  local objectiveItem = type(q.objectives) == "table" and firstID(q.objectives[3])
+  local sourceItem = type(q.sourceItemId) == "number" and q.sourceItemId > 0 and q.sourceItemId
+  return objectiveItem or firstID(q.requiredSourceItems) or sourceItem or nil
 end
 
-function DB:ResetProfessionItemCache()
-  professionsByItemCache = nil
-end
-
-function DB:GetProfessionsUsingItem(itemID)
-  if type(itemID) ~= "number" or itemID <= 0 then return nil end
-
-  local merged = {}
-
-  local function addProf(profName, minLevel)
-    if type(profName) ~= "string" or profName == "" then return end
-    local lvl = tonumber(minLevel) or 1
-    local existing = merged[profName]
-    if not existing or lvl < existing then
-      merged[profName] = lvl
-    end
+function DB:StartQuestItemIndex()
+  if indexStarted then return end
+  local questIDs, readQuest = QuestieDBReader()
+  if not questIDs then
+    questIDs = self:GetAllQuestIDs()
+    readQuest = function(questID) return DB:GetQuest(questID) end
   end
+  if not questIDs or #questIDs == 0 then return end
+  indexStarted = true
 
-  -- 1) Read from ProfessionReagents public API (if installed)
-  local pr = _G.ProfessionReagents
-  if type(pr) == "table" then
-    local ok, res = nil, nil
-    if type(pr.GetProfessionsForItem) == "function" then
-      ok, res = pcall(pr.GetProfessionsForItem, pr, itemID)
-      if not ok or type(res) ~= "table" then
-        ok, res = pcall(pr.GetProfessionsForItem, itemID)
-      end
-    elseif type(pr.GetItemProfessions) == "function" then
-      ok, res = pcall(pr.GetItemProfessions, pr, itemID)
-      if not ok or type(res) ~= "table" then
-        ok, res = pcall(pr.GetItemProfessions, itemID)
-      end
-    elseif type(pr.GetReagentUsage) == "function" then
-      ok, res = pcall(pr.GetReagentUsage, pr, itemID)
-      if not ok or type(res) ~= "table" then
-        ok, res = pcall(pr.GetReagentUsage, itemID)
-      end
-    end
-
-    if ok and type(res) == "table" then
-      for k, v in pairs(res) do
-        if type(v) == "table" then
-          local name = v.name or v.profession or v.profName or (type(k) == "string" and k)
-          local lvl = v.minLevel or v.minSkill or v.skill or v.level or 1
-          addProf(name, lvl)
-        elseif type(k) == "string" then
-          addProf(k, tonumber(v) or 1)
-        elseif type(v) == "string" then
-          addProf(v, 1)
+  local nextIndex = 1
+  local function step()
+    local last = math.min(nextIndex + QUESTS_PER_FRAME - 1, #questIDs)
+    for i = nextIndex, last do
+      local q = readQuest(questIDs[i])
+      if q then
+        if type(q.objectives) == "table" and type(q.objectives[3]) == "table" then
+          for _, item in ipairs(q.objectives[3]) do AddQuestItem(item) end
         end
-      end
-    end
-  end
-
-  -- 2) Cached recipes scanned from TradeSkill windows in TheFlowDB.recipeCatalog
-  --    + optional ForeverDBAPI.recipes
-  if not professionsByItemCache then
-    professionsByItemCache = {}
-
-    local function addCachedProf(reagentID, profName, minLevel)
-      if type(reagentID) ~= "number" or reagentID <= 0 or type(profName) ~= "string" or profName == "" then return end
-      local lvl = tonumber(minLevel) or 1
-      local bucket = professionsByItemCache[reagentID]
-      if not bucket then
-        bucket = {}
-        professionsByItemCache[reagentID] = bucket
-      end
-      local existing = bucket[profName]
-      if not existing or lvl < existing then
-        bucket[profName] = lvl
-      end
-    end
-
-    if TheFlowDB and type(TheFlowDB.recipeCatalog) == "table" then
-      for profName, recipes in pairs(TheFlowDB.recipeCatalog) do
-        if type(recipes) == "table" then
-          for _, rec in pairs(recipes) do
-            if type(rec) == "table" and type(rec.reagents) == "table" then
-              local minLvl = tonumber(rec.minLevel) or 1
-              for _, r in ipairs(rec.reagents) do
-                local rID = (type(r) == "table") and r[1] or r
-                addCachedProf(rID, profName, minLvl)
-              end
-            end
-          end
+        if type(q.requiredSourceItems) == "table" then
+          for _, item in ipairs(q.requiredSourceItems) do AddQuestItem(item) end
         end
+        AddQuestItem(q.sourceItemId)
       end
     end
-
-    local fdb = self:EnsureForeverDB()
-    if fdb and type(fdb.recipes) == "table" then
-      for _, rec in pairs(fdb.recipes) do
-        if type(rec) == "table" and type(rec.profession) == "string" and type(rec.reagents) == "table" then
-          local minLvl = tonumber(rec.minSkill or rec.skill or rec.level) or 1
-          for _, r in ipairs(rec.reagents) do
-            local rID = (type(r) == "table") and (r.id or r[1]) or r
-            addCachedProf(rID, rec.profession, minLvl)
-          end
-        end
-      end
-    end
+    nextIndex = last + 1
+    if nextIndex <= #questIDs then C_Timer.After(0, step) end
   end
-
-  local raw = professionsByItemCache[itemID]
-  if raw then
-    for profName, minLvl in pairs(raw) do
-      addProf(profName, minLvl)
-    end
-  end
-
-  local list = {}
-  for profName, minLvl in pairs(merged) do
-    list[#list + 1] = { name = profName, minLevel = minLvl }
-  end
-  table.sort(list, function(a, b)
-    if a.minLevel ~= b.minLevel then return a.minLevel < b.minLevel end
-    return a.name < b.name
-  end)
-  return (#list > 0) and list or nil
+  step()
 end
 
 local _, playerClass = UnitClass("player")

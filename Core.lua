@@ -4,6 +4,33 @@
 
 local ADDON_NAME, NS = ...
 
+-- One border style for every TheFlow frame and tooltip
+NS.BACKDROP = {
+  bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+  edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+  tile = true, tileSize = 16, edgeSize = 12,
+  insets = { left = 3, right = 3, top = 3, bottom = 3 },
+}
+NS.BORDER = { 0.85, 0.65, 0.2, 0.95 }
+
+-- Private tooltip, so the style does not leak into the game's own tooltips
+local tooltip = CreateFrame("GameTooltip", "TheFlowTooltip", UIParent, "GameTooltipTemplate")
+tooltip:SetFrameStrata("TOOLTIP")
+if tooltip.NineSlice then
+  tooltip.NineSlice:SetAlpha(0)
+elseif tooltip.SetBackdrop then
+  tooltip:SetBackdrop(nil)
+end
+local skin = CreateFrame("Frame", nil, tooltip, "BackdropTemplate")
+skin:SetAllPoints()
+skin:SetBackdrop(NS.BACKDROP)
+skin:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+skin:SetBackdropBorderColor(unpack(NS.BORDER))
+tooltip:HookScript("OnShow", function(self)
+  skin:SetFrameLevel(math.max(0, self:GetFrameLevel() - 1))
+end)
+NS.Tooltip = tooltip
+
 local Flow = CreateFrame("Frame", "TheFlowFrame", UIParent, "BackdropTemplate")
 NS.Flow = Flow
 local characterLayoutInitialized = false
@@ -43,9 +70,7 @@ local DEFAULTS = {
   showKilledEliteMobs = true,
   showUnkilledEliteMobs = true,
   autoSellJunk = true,
-  inactiveCards = {},
-  customCardOrder = {},
-  ignoredCards = {},
+  ignoredByChar = {},
   bankSnapshots = {},
 }
 
@@ -56,14 +81,8 @@ function Flow:InitDB()
       TheFlowDB[k] = (type(v) == "table") and {} or v
     end
   end
-  if type(TheFlowDB.inactiveCards) ~= "table" then
-    TheFlowDB.inactiveCards = {}
-  end
-  if type(TheFlowDB.customCardOrder) ~= "table" then
-    TheFlowDB.customCardOrder = {}
-  end
-  if type(TheFlowDB.ignoredCards) ~= "table" then
-    TheFlowDB.ignoredCards = {}
+  if type(TheFlowDB.ignoredByChar) ~= "table" then
+    TheFlowDB.ignoredByChar = {}
   end
   if type(TheFlowDB.bankSnapshots) ~= "table" then
     TheFlowDB.bankSnapshots = {}

@@ -201,14 +201,9 @@ function Flow:ToggleEliteMobTable()
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
     if frame.SetBackdrop then
-      frame:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 14,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-      })
+      frame:SetBackdrop(NS.BACKDROP)
       frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-      frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+      frame:SetBackdropBorderColor(unpack(NS.BORDER))
     end
     frame:Hide()
     frame.selectedZoneAreaID = 0
@@ -336,7 +331,7 @@ function Flow:ToggleEliteMobTable()
         end
       end)
       selectBtn:SetScript("OnLeave", function()
-        GameTooltip:Hide()
+        NS.Tooltip:Hide()
       end)
       row.selectBtn = selectBtn
 
@@ -413,14 +408,9 @@ local function InitSettings()
   opts:SetScript("OnDragStop", opts.StopMovingOrSizing)
 
   if opts.SetBackdrop then
-    opts:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 16, edgeSize = 14,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    opts:SetBackdrop(NS.BACKDROP)
     opts:SetBackdropColor(0.06, 0.07, 0.09, 0.96)
-    opts:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    opts:SetBackdropBorderColor(unpack(NS.BORDER))
   end
   opts:Hide()
   Flow.settingsFrame = opts
@@ -454,14 +444,9 @@ local function InitSettings()
   questTypesBox:SetSize(246, 318)
   questTypesBox:SetPoint("TOPLEFT", 12, -38)
   if questTypesBox.SetBackdrop then
-    questTypesBox:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 12, edgeSize = 10,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    questTypesBox:SetBackdrop(NS.BACKDROP)
     questTypesBox:SetBackdropColor(0.09, 0.11, 0.14, 0.85)
-    questTypesBox:SetBackdropBorderColor(0.45, 0.50, 0.58, 0.85)
+    questTypesBox:SetBackdropBorderColor(unpack(NS.BORDER))
   end
   local qtHeader = questTypesBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   qtHeader:SetPoint("TOPLEFT", 0, -8)
@@ -495,8 +480,6 @@ local function InitSettings()
   refreshBtn:SetPoint("TOPLEFT", 12, -490)
   refreshBtn:SetText(L.REFRESH_TIP)
   refreshBtn:SetScript("OnClick", function()
-    TheFlowDB.customCardOrder = {}
-    TheFlowDB.inactiveCards = {}
     Flow:ClearZoneCache()
     Flow:StartInitialLoadSpin()
   end)
@@ -515,12 +498,6 @@ local function InitSettings()
     print(L.REFRESH_LAYER_MSG)
   end)
   Flow.layerBtn = layerBtn
-
-  local note = opts:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  note:SetPoint("TOPLEFT", 12, -548)
-  note:SetWidth(240)
-  note:SetJustifyH("LEFT")
-  note:SetText(L.OPT_NOTE)
 end
 
 function Flow:ToggleSettings()
@@ -589,13 +566,13 @@ minimapBtn:SetScript("OnClick", function(_, btn)
   end
 end)
 minimapBtn:SetScript("OnEnter", function(self)
-  GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-  GameTooltip:AddLine("|cffffd100The Flow|r")
-  GameTooltip:AddLine(L.MINIMAP_LCLICK, 1, 1, 1)
-  GameTooltip:AddLine(L.MINIMAP_RCLICK, 1, 1, 1)
-  GameTooltip:Show()
+  NS.Tooltip:SetOwner(self, "ANCHOR_LEFT")
+  NS.Tooltip:AddLine("|cffffd100The Flow|r")
+  NS.Tooltip:AddLine(L.MINIMAP_LCLICK, 1, 1, 1)
+  NS.Tooltip:AddLine(L.MINIMAP_RCLICK, 1, 1, 1)
+  NS.Tooltip:Show()
 end)
-minimapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+minimapBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
 
 SLASH_THEFLOW1 = "/flow"
 SlashCmdList["THEFLOW"] = function()
@@ -783,15 +760,15 @@ function Flow:RefreshBankSnapshot()
         highlight:SetBlendMode("ADD")
         itemButton:SetScript("OnEnter", function(button)
           if button.itemLink then
-            GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink(button.itemLink)
+            NS.Tooltip:SetOwner(button, "ANCHOR_RIGHT")
+            NS.Tooltip:SetHyperlink(button.itemLink)
             if button.ownerName and button.ownerName ~= "" then
-              GameTooltip:AddLine(string.format(L.BANK_CHAR_TIP, button.ownerName), 0.65, 0.72, 0.82)
+              NS.Tooltip:AddLine(string.format(L.BANK_CHAR_TIP, button.ownerName), 0.65, 0.72, 0.82)
             end
-            GameTooltip:Show()
+            NS.Tooltip:Show()
           end
         end)
-        itemButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        itemButton:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
         bankSnapshotItems[buttonIndex] = itemButton
       end
       itemButton.itemLink = item.link
@@ -829,14 +806,9 @@ local function EnsureBankSnapshotFrame()
     movingFrame.userMoved = true
   end)
   if frame.SetBackdrop then
-    frame:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 16, edgeSize = 14,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    frame:SetBackdrop(NS.BACKDROP)
     frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-    frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    frame:SetBackdropBorderColor(unpack(NS.BORDER))
   end
 
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
@@ -916,6 +888,10 @@ Flow:SetScript("OnUpdate", function(self, elapsed)
   if self.spinnerMode == "FAST" then
     self:UpdateSpinnerVisual(elapsed)
   end
+
+  -- Re-rendering would reload the hovered quest's tooltip and portraits, so wait
+  local hovered = self.hoveredQuestBtn
+  if hovered and hovered:IsVisible() and hovered:IsMouseOver() then return end
 
   if pendingEventRefresh then
     eventThrottleTimer = eventThrottleTimer + elapsed
@@ -1122,14 +1098,9 @@ local function EnsureRestedBarrel()
   holder:SetPoint("BOTTOM", parent, "BOTTOM", 0, 86)
   holder:SetFrameLevel((parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 5)
   if holder.SetBackdrop then
-    holder:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 12, edgeSize = 12,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    holder:SetBackdrop(NS.BACKDROP)
     holder:SetBackdropColor(0.05, 0.06, 0.08, 0.90)
-    holder:SetBackdropBorderColor(0.65, 0.72, 0.82, 0.95)
+    holder:SetBackdropBorderColor(unpack(NS.BORDER))
   end
 
   local bar = CreateFrame("StatusBar", nil, holder)
@@ -1142,12 +1113,12 @@ local function EnsureRestedBarrel()
     local maxXP = (UnitXPMax and UnitXPMax("player")) or 0
     local restedXP = (GetXPExhaustion and GetXPExhaustion()) or 0
     local maxRested = math.floor(maxXP * 1.5 + 0.5)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine("|cff60a5faRested XP|r")
-    GameTooltip:AddLine(string.format("%d / %d (%.1f%%)", restedXP, maxRested, maxRested > 0 and math.min(100, (restedXP / maxRested) * 100) or 0), 1, 1, 1)
-    GameTooltip:Show()
+    NS.Tooltip:SetOwner(self, "ANCHOR_TOP")
+    NS.Tooltip:AddLine("|cff60a5faRested XP|r")
+    NS.Tooltip:AddLine(string.format("%d / %d (%.1f%%)", restedXP, maxRested, maxRested > 0 and math.min(100, (restedXP / maxRested) * 100) or 0), 1, 1, 1)
+    NS.Tooltip:Show()
   end)
-  holder:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  holder:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
 
   restedBarrelFrame = bar
   UpdateRestedBarrel()
@@ -1182,92 +1153,41 @@ if type(_G.MapUtil) == "table" and type(_G.MapUtil.MapShouldShowWorldQuestFilter
 end
 
 -- ============================================================================
--- Item Tooltip Augmentation ("Is used in:" & "Is needed for:")
+-- "Quest item" line in item tooltips
 -- ============================================================================
 
-local function ExtractItemIDFromLink(link)
-  if type(link) ~= "string" then return nil end
-  local id = link:match("item:(%d+)")
-  return id and tonumber(id) or nil
-end
-
-local function ScanOpenTradeSkill()
-  if not GetTradeSkillLine or not GetNumTradeSkills or not GetTradeSkillInfo then return end
-  local profName = GetTradeSkillLine()
-  if not profName or profName == "" or profName == "UNKNOWN" then return end
-
-  TheFlowDB.recipeCatalog = TheFlowDB.recipeCatalog or {}
-  TheFlowDB.recipeCatalog[profName] = TheFlowDB.recipeCatalog[profName] or {}
-  local catalog = TheFlowDB.recipeCatalog[profName]
-
-  local numSkills = GetNumTradeSkills() or 0
-  for i = 1, numSkills do
-    local skillName, skillType = GetTradeSkillInfo(i)
-    if skillName and skillType ~= "header" and skillType ~= "subheader" then
-      local numReagents = (GetTradeSkillNumReagents and GetTradeSkillNumReagents(i)) or 0
-      if numReagents > 0 then
-        local reagents = {}
-        for r = 1, numReagents do
-          local rLink = GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i, r)
-          local rID = ExtractItemIDFromLink(rLink)
-          if rID then
-            reagents[#reagents + 1] = { rID }
-          end
-        end
-        if #reagents > 0 then
-          local existing = catalog[skillName]
-          local minLvl = (existing and existing.minLevel) or 1
-          catalog[skillName] = {
-            minLevel = minLvl,
-            reagents = reagents,
-          }
-        end
-      end
-    end
-  end
-
-  if DB and DB.ResetProfessionItemCache then
-    DB:ResetProfessionItemCache()
-  end
-end
-
-local tradeSkillScanFrame = CreateFrame("Frame")
-pcall(tradeSkillScanFrame.RegisterEvent, tradeSkillScanFrame, "TRADE_SKILL_SHOW")
-pcall(tradeSkillScanFrame.RegisterEvent, tradeSkillScanFrame, "TRADE_SKILL_LIST_UPDATE")
-tradeSkillScanFrame:SetScript("OnEvent", function()
-  pcall(ScanOpenTradeSkill)
+local questItemLoader = CreateFrame("Frame")
+questItemLoader:RegisterEvent("PLAYER_ENTERING_WORLD")
+questItemLoader:SetScript("OnEvent", function(self)
+  self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+  -- Give the quest database time to load
+  C_Timer.After(10, function() DB:StartQuestItemIndex() end)
 end)
 
-local function AppendItemUsageToTooltip(tooltip, data)
+local function AddQuestItemLine(tooltip, data)
   if not tooltip or tooltip:IsForbidden() then return end
 
-  local itemID = nil
-  if type(data) == "table" and type(data.id) == "number" and data.id > 0 then
-    itemID = data.id
-  elseif tooltip.GetItem then
+  local itemID = type(data) == "table" and data.id or nil
+  if not itemID and tooltip.GetItem then
     local _, link = tooltip:GetItem()
-    itemID = ExtractItemIDFromLink(link)
+    itemID = link and tonumber(link:match("item:(%d+)"))
   end
-  if not itemID then return end
+  if not itemID or (issecretvalue and issecretvalue(itemID)) then return end
 
-  local usedIn = DB.GetProfessionsUsingItem and DB:GetProfessionsUsingItem(itemID) or nil
-  if not usedIn or #usedIn == 0 then return end
+  -- Retry here in case the database wasn't ready at login
+  DB:StartQuestItemIndex()
+  if not DB:IsQuestItem(itemID) then return end
 
-  tooltip:AddLine(" ")
-  tooltip:AddLine("|cffffd100" .. (L.TOOLTIP_USED_IN or "Is used in:") .. "|r")
-  for _, entry in ipairs(usedIn) do
-    tooltip:AddLine(string.format("  %s (%d)", entry.name, entry.minLevel or 1), 0.90, 0.90, 0.90)
-  end
+  -- The game already says "Quest Item" on items of the quest class (12)
+  local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if getInfo and select(6, getInfo(itemID)) == 12 then return end
 
+  tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
   tooltip:Show()
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
-  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
-    AppendItemUsageToTooltip(tooltip, data)
-  end)
+  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, AddQuestItemLine)
 elseif GameTooltip and GameTooltip.HookScript then
-  GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
-    AppendItemUsageToTooltip(tooltip, nil)
-  end)
+  GameTooltip:HookScript("OnTooltipSetItem", function(tooltip) AddQuestItemLine(tooltip) end)
 end

@@ -24,13 +24,12 @@ Flow.autoCollapsedByOverlap = false
 local MIN_FONT_SIZE = 8
 local MAX_FONT_SIZE = 20
 local HEADER_BTN_SIZE = 28
-local DRAG_HANDLE_WIDTH = 28
-local QUEST_ACTION_WIDTH = 24
+local QUEST_ACTION_WIDTH = HEADER_BTN_SIZE + 4
 local CARD_WIDTH = 442
 local SCROLLBAR_RESERVE = 24
 local WINDOW_WIDTH = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
-local CARD_CONTENT_LEFT_WITH_DRAG = DRAG_HANDLE_WIDTH + 6
-local CARD_CONTENT_LEFT_NO_DRAG = 8
+local CARD_CONTENT_LEFT = 8
+local TOOLTIP_GAP = 6
 local function GetCurrentCardWidth()
   return Flow.contentFrame and Flow.contentFrame:GetWidth() or CARD_WIDTH
 end
@@ -38,9 +37,6 @@ end
 local L_LOADING_DB = L.LOADING_DB
 local L_CLICK_MAP = L.CLICK_MAP
 local L_SHIFT_DB = L.SHIFT_DB
-local L_DRAG_CARD = L.DRAG_CARD
-local L_RCLICK_INAC = L.RCLICK_INAC
-local L_RCLICK_ACT = L.RCLICK_ACT
 
 local mapAreaFills = {}
 local mapAreaOverlay = nil
@@ -49,8 +45,6 @@ local prevSuperTrackedQuestID = nil
 local mapHooksInstalled = false
 local overlapHooksInstalled = false
 
-local draggingCardIdx = nil
-local dropTargetSlot = nil
 
 local function IsForbiddenFrame(f)
   if type(f) ~= "table" then return true end
@@ -588,14 +582,14 @@ local function ShowEliteMobDBTooltip(owner, npcID, record)
   local rankLabel = ELITE_RANK_LABELS[rank] or "Elite"
   local isKilled = record and record.killed == true
 
-  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-  GameTooltip:AddLine(colorHex .. name .. "|r")
+  NS.Tooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  NS.Tooltip:AddLine(colorHex .. name .. "|r")
   if type(info.subName) == "string" and info.subName ~= "" then
-    GameTooltip:AddLine("|cffd1d5db<" .. info.subName .. ">|r")
+    NS.Tooltip:AddLine("|cffd1d5db<" .. info.subName .. ">|r")
   end
-  GameTooltip:AddDoubleLine("Rank:", colorHex .. rankLabel .. "|r", 0.75, 0.75, 0.75)
-  GameTooltip:AddDoubleLine("Level:", colorHex .. FormatNpcLevelText(info, rank) .. "|r", 0.75, 0.75, 0.75)
-  GameTooltip:AddDoubleLine(
+  NS.Tooltip:AddDoubleLine("Rank:", colorHex .. rankLabel .. "|r", 0.75, 0.75, 0.75)
+  NS.Tooltip:AddDoubleLine("Level:", colorHex .. FormatNpcLevelText(info, rank) .. "|r", 0.75, 0.75, 0.75)
+  NS.Tooltip:AddDoubleLine(
     "Status:",
     isKilled and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r") or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"),
     0.75, 0.75, 0.75
@@ -610,14 +604,14 @@ local function ShowEliteMobDBTooltip(owner, npcID, record)
   elseif fac == "H" then
     facText = "Friendly to Horde"
   end
-  GameTooltip:AddDoubleLine("Reaction:", facText, 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
+  NS.Tooltip:AddDoubleLine("Reaction:", facText, 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
   if type(info.factionID) == "number" and info.factionID > 0 then
-    GameTooltip:AddDoubleLine("Faction ID:", tostring(info.factionID), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
+    NS.Tooltip:AddDoubleLine("Faction ID:", tostring(info.factionID), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
   end
 
   if type(info.zoneID) == "number" and info.zoneID > 0 then
     local zName = DB:GetZoneDisplayName(info.zoneID, DB:GetUiMapID(info.zoneID))
-    GameTooltip:AddDoubleLine("Primary Zone:", zName or tostring(info.zoneID), 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
+    NS.Tooltip:AddDoubleLine("Primary Zone:", zName or tostring(info.zoneID), 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
   end
 
   if type(info.spawns) == "table" then
@@ -642,39 +636,39 @@ local function ShowEliteMobDBTooltip(owner, npcID, record)
       end
     end
     if totalSpawns > 0 then
-      GameTooltip:AddLine(" ")
-      GameTooltip:AddLine(string.format("|cffffd100Spawns (%d):|r", totalSpawns))
+      NS.Tooltip:AddLine(" ")
+      NS.Tooltip:AddLine(string.format("|cffffd100Spawns (%d):|r", totalSpawns))
       for i = 1, math.min(#zoneLines, 6) do
-        GameTooltip:AddLine(zoneLines[i], 0.85, 0.85, 0.85)
+        NS.Tooltip:AddLine(zoneLines[i], 0.85, 0.85, 0.85)
       end
       if #zoneLines > 6 then
-        GameTooltip:AddLine(string.format("  ... (+%d more zones)", #zoneLines - 6), 0.65, 0.65, 0.65)
+        NS.Tooltip:AddLine(string.format("  ... (+%d more zones)", #zoneLines - 6), 0.65, 0.65, 0.65)
       end
     end
   end
 
   local function addQuestList(label, questIDs)
     if type(questIDs) ~= "table" or #questIDs == 0 then return end
-    GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("|cffffd100" .. label .. ":|r")
+    NS.Tooltip:AddLine(" ")
+    NS.Tooltip:AddLine("|cffffd100" .. label .. ":|r")
     for i = 1, math.min(#questIDs, 5) do
       local qid = questIDs[i]
       local q = DB:GetQuest(qid)
       local qName = (q and q.name) or ("Quest #" .. tostring(qid))
-      GameTooltip:AddLine("  " .. qName, 0.9, 0.9, 0.9)
+      NS.Tooltip:AddLine("  " .. qName, 0.9, 0.9, 0.9)
     end
     if #questIDs > 5 then
-      GameTooltip:AddLine(string.format("  ... (+%d more)", #questIDs - 5), 0.65, 0.65, 0.65)
+      NS.Tooltip:AddLine(string.format("  ... (+%d more)", #questIDs - 5), 0.65, 0.65, 0.65)
     end
   end
   addQuestList("Starts Quests", info.questStarts)
   addQuestList("Ends Quests", info.questEnds)
 
   if type(info.npcFlags) == "number" and info.npcFlags > 0 then
-    GameTooltip:AddDoubleLine("NPC Flags:", tostring(info.npcFlags), 0.75, 0.75, 0.75, 0.75, 0.75, 0.75)
+    NS.Tooltip:AddDoubleLine("NPC Flags:", tostring(info.npcFlags), 0.75, 0.75, 0.75, 0.75, 0.75, 0.75)
   end
 
-  GameTooltip:Show()
+  NS.Tooltip:Show()
 end
 
 local function ShowEliteMobPinTooltip(marker)
@@ -685,14 +679,9 @@ local function ShowEliteMobPinTooltip(marker)
     card:SetFrameStrata("TOOLTIP")
     card:SetClampedToScreen(true)
     if card.SetBackdrop then
-      card:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 14,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-      })
+      card:SetBackdrop(NS.BACKDROP)
       card:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-      card:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+      card:SetBackdropBorderColor(unpack(NS.BORDER))
     end
 
     local portraitBg = card:CreateTexture(nil, "BACKGROUND")
@@ -1398,18 +1387,13 @@ local function CreateHeaderIconButton(parent, size, iconTexture)
   local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
   btn:SetSize(size, size)
   if btn.SetBackdrop then
-    btn:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 8, edgeSize = 8,
-      insets = { left = 2, right = 2, top = 2, bottom = 2 },
-    })
+    btn:SetBackdrop(NS.BACKDROP)
     btn:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
-    btn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
+    btn:SetBackdropBorderColor(unpack(NS.BORDER))
   end
   local icon = btn:CreateTexture(nil, "ARTWORK")
-  icon:SetPoint("TOPLEFT", 3, -3)
-  icon:SetPoint("BOTTOMRIGHT", -3, 3)
+  icon:SetPoint("TOPLEFT", 4, -4)
+  icon:SetPoint("BOTTOMRIGHT", -4, 4)
   icon:SetTexture(iconTexture)
   icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
   btn.icon = icon
@@ -1421,9 +1405,9 @@ local function CreateHeaderIconButton(parent, size, iconTexture)
 end
 
 local function ShowHeaderButtonTooltip(button, text)
-  GameTooltip:SetOwner(button, "ANCHOR_TOP")
-  GameTooltip:SetText(text)
-  GameTooltip:Show()
+  NS.Tooltip:SetOwner(button, "ANCHOR_TOP")
+  NS.Tooltip:SetText(text)
+  NS.Tooltip:Show()
 end
 
 local function UpdateHeaderButtonTooltip(button, text)
@@ -1456,11 +1440,11 @@ function Flow:UpdateHeaderToggleButtons()
     UpdateHeaderButtonTooltip(self.collapseBtn, collapsed and L.EXPAND_TIP or L.COLLAPSE_TIP)
   end
   if self.ignoredViewBtn then
-    if self.ignoredViewBtn.SetBackdropBorderColor then
+    if self.ignoredViewBtn.SetBackdropColor then
       if self.showingIgnoredView then
-        self.ignoredViewBtn:SetBackdropBorderColor(1.0, 0.82, 0.15, 1.0)
+        self.ignoredViewBtn:SetBackdropColor(0.40, 0.32, 0.08, 0.95)
       else
-        self.ignoredViewBtn:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.80)
+        self.ignoredViewBtn:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
       end
     end
     UpdateHeaderButtonTooltip(self.ignoredViewBtn, self.showingIgnoredView and L.IGNORED_HIDE_TIP or L.IGNORED_SHOW_TIP)
@@ -1508,76 +1492,6 @@ function Flow:ApplyFontSize()
   end
 end
 
-local function EnsureDropIndicator(parent)
-  if Flow.dropIndicator then
-    Flow.dropIndicator:SetParent(parent)
-    Flow.dropIndicator:SetWidth(GetCurrentCardWidth() - 6)
-    return Flow.dropIndicator
-  end
-  local bar = CreateFrame("Frame", nil, parent)
-  bar:SetSize(GetCurrentCardWidth() - 6, 4)
-  bar:SetFrameLevel(200)
-  local tex = bar:CreateTexture(nil, "OVERLAY")
-  tex:SetAllPoints()
-  tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-  tex:SetVertexColor(0.25, 0.88, 0.55, 0.95)
-  bar.tex = tex
-  bar:Hide()
-  Flow.dropIndicator = bar
-  return bar
-end
-
-local function HideDropIndicator()
-  if Flow.dropIndicator then
-    Flow.dropIndicator:Hide()
-  end
-end
-
-local function ComputeDropSlotFromCursor()
-  local cards = Flow.currentCards or {}
-  local count = #cards
-  if count == 0 or not Flow.contentFrame then return 1 end
-  local _, cy = GetCursorPosition()
-  local scale = Flow.contentFrame:GetEffectiveScale() or 1
-  local mouseY = cy / scale
-
-  for i = 1, count do
-    local box = Flow.cardBoxes[i]
-    if box and box:IsShown() then
-      local top = box:GetTop()
-      local bottom = box:GetBottom()
-      if top and bottom then
-        local mid = (top + bottom) * 0.5
-        if mouseY >= mid then
-          return i
-        end
-      end
-    end
-  end
-  return count + 1
-end
-
-local function UpdateDropIndicatorVisual(slot)
-  local bar = EnsureDropIndicator(Flow.contentFrame)
-  local cards = Flow.currentCards or {}
-  if #cards == 0 or not slot then
-    bar:Hide()
-    return
-  end
-  local targetBox = Flow.cardBoxes[math.min(slot, #cards)]
-  if not targetBox or not targetBox:IsShown() then
-    bar:Hide()
-    return
-  end
-  bar:ClearAllPoints()
-  if slot <= #cards then
-    bar:SetPoint("BOTTOMLEFT", targetBox, "TOPLEFT", 0, 2)
-  else
-    bar:SetPoint("TOPLEFT", targetBox, "BOTTOMLEFT", 0, -2)
-  end
-  bar:Show()
-end
-
 local function GetStandardChatClearanceHeight()
   local screenH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 768
   local defaultChatTop = 215
@@ -1607,14 +1521,9 @@ function Flow:CreateUI()
   end
 
   if self.SetBackdrop then
-    self:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 16, edgeSize = 14,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    self:SetBackdrop(NS.BACKDROP)
     self:SetBackdropColor(0.06, 0.07, 0.09, 0.0)
-    self:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+    self:SetBackdropBorderColor(unpack(NS.BORDER))
   end
 
   self:SetMovable(true)
@@ -1658,12 +1567,12 @@ function Flow:CreateUI()
     Flow:Refresh(true, false)
   end)
   modeBtn:SetScript("OnEnter", function(btn)
-    GameTooltip:SetOwner(btn, "ANCHOR_BOTTOMRIGHT")
-    GameTooltip:SetText(TheFlowDB.viewMode == "dungeon" and L.MODE_SWITCH_TO_ZONE or L.MODE_SWITCH_TO_DUNGEON)
-    GameTooltip:Show()
+    NS.Tooltip:SetOwner(btn, "ANCHOR_BOTTOMRIGHT")
+    NS.Tooltip:SetText(TheFlowDB.viewMode == "dungeon" and L.MODE_SWITCH_TO_ZONE or L.MODE_SWITCH_TO_DUNGEON)
+    NS.Tooltip:Show()
   end)
   modeBtn:SetScript("OnLeave", function()
-    GameTooltip:Hide()
+    NS.Tooltip:Hide()
   end)
 
   local dungeonDropdownPage = 1
@@ -1785,12 +1694,12 @@ function Flow:CreateUI()
   self.spinnerFrame = spinnerFrame
 
   spinnerFrame:SetScript("OnEnter", function(sf)
-    GameTooltip:SetOwner(sf, "ANCHOR_TOP")
-    GameTooltip:AddLine("|cffffd100" .. L_LOADING_DB .. "|r")
-    GameTooltip:Show()
+    NS.Tooltip:SetOwner(sf, "ANCHOR_TOP")
+    NS.Tooltip:AddLine("|cffffd100" .. L_LOADING_DB .. "|r")
+    NS.Tooltip:Show()
   end)
   spinnerFrame:SetScript("OnLeave", function()
-    GameTooltip:Hide()
+    NS.Tooltip:Hide()
   end)
 
   local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
@@ -1805,7 +1714,7 @@ function Flow:CreateUI()
   collapseBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, TheFlowDB.collapsed and L.EXPAND_TIP or L.COLLAPSE_TIP)
   end)
-  collapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  collapseBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.collapseBtn = collapseBtn
 
   local ignoredViewBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Note_06")
@@ -1818,7 +1727,7 @@ function Flow:CreateUI()
   ignoredViewBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, self.showingIgnoredView and L.IGNORED_HIDE_TIP or L.IGNORED_SHOW_TIP)
   end)
-  ignoredViewBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  ignoredViewBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.ignoredViewBtn = ignoredViewBtn
 
   local futureStepsToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Eye_01")
@@ -1831,7 +1740,7 @@ function Flow:CreateUI()
   futureStepsToggleBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, TheFlowDB.hideFutureSteps and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
   end)
-  futureStepsToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  futureStepsToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.futureStepsToggleBtn = futureStepsToggleBtn
 
   local chainNextToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Book_09")
@@ -1844,7 +1753,7 @@ function Flow:CreateUI()
   chainNextToggleBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, TheFlowDB.hideChainNext and L.CHAIN_SHOW_TIP or L.CHAIN_HIDE_TIP)
   end)
-  chainNextToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  chainNextToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.chainNextToggleBtn = chainNextToggleBtn
 
   local eliteMobBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Head_Dragon_01")
@@ -1855,7 +1764,7 @@ function Flow:CreateUI()
   eliteMobBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, L.ELITE_MOBS)
   end)
-  eliteMobBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  eliteMobBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.eliteMobBtn = eliteMobBtn
 
   local bankToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Misc_Bag_10")
@@ -1866,7 +1775,7 @@ function Flow:CreateUI()
   bankToggleBtn:SetScript("OnEnter", function(btn)
     ShowHeaderButtonTooltip(btn, L.BANK_ITEMS)
   end)
-  bankToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  bankToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.bankToggleBtn = bankToggleBtn
   spinnerFrame:SetPoint("RIGHT", bankToggleBtn, "LEFT", -5, 0)
 
@@ -1966,107 +1875,15 @@ local function GetBlizzardQuestColorHex(questLevel)
   return "|cffffd100"
 end
 
-local function ApplyCardVisualStyle(box, isActiveCard, showDragBar)
+local function ApplyCardVisualStyle(box, isActiveCard)
   if not box or not box.SetBackdropColor then return end
   if isActiveCard then
     box:SetBackdropColor(0.12, 0.14, 0.19, 0.95)
-    box:SetBackdropBorderColor(0.55, 0.62, 0.75, 0.90)
+    box:SetBackdropBorderColor(unpack(NS.BORDER))
   else
     box:SetBackdropColor(0.08, 0.09, 0.11, 0.72)
-    box:SetBackdropBorderColor(0.24, 0.27, 0.33, 0.65)
+    box:SetBackdropBorderColor(unpack(NS.BORDER))
   end
-
-  if box.dragHandle then
-    if showDragBar then
-      box.dragHandle:Show()
-      if isActiveCard then
-        box.dragHandle.bg:SetVertexColor(0.22, 0.26, 0.35, 0.85)
-        box.dragHandle.sep:SetVertexColor(0.55, 0.62, 0.75, 0.75)
-        for _, dot in ipairs(box.dragHandle.gripDots) do
-          dot:SetVertexColor(0.85, 0.88, 0.95, 0.90)
-        end
-      else
-        box.dragHandle.bg:SetVertexColor(0.16, 0.19, 0.25, 0.70)
-        box.dragHandle.sep:SetVertexColor(0.30, 0.34, 0.42, 0.60)
-        for _, dot in ipairs(box.dragHandle.gripDots) do
-          dot:SetVertexColor(0.65, 0.70, 0.78, 0.75)
-        end
-      end
-    else
-      box.dragHandle:Hide()
-    end
-  end
-end
-
-local function BeginCardDrag(box, cardIndex)
-  if Flow.showingIgnoredView then return end
-  if TheFlowDB and TheFlowDB.hideFutureSteps then return end
-  if not box or not Flow.currentCards or not Flow.currentCards[cardIndex] then return end
-  draggingCardIdx = cardIndex
-  dropTargetSlot = cardIndex
-  box:SetFrameStrata("TOOLTIP")
-  box:SetFrameLevel(500)
-  if box.SetBackdropColor then
-    box:SetBackdropColor(0.18, 0.22, 0.30, 0.98)
-    box:SetBackdropBorderColor(1.0, 0.82, 0.15, 1.0)
-  end
-  if box.dragHandle and box.dragHandle:IsShown() then
-    box.dragHandle.bg:SetVertexColor(0.35, 0.30, 0.12, 0.95)
-    for _, dot in ipairs(box.dragHandle.gripDots) do
-      dot:SetVertexColor(1.0, 0.82, 0.15, 1.0)
-    end
-  end
-  box:SetScript("OnUpdate", function(dragBox)
-    local _, cy = GetCursorPosition()
-    local scale = dragBox:GetEffectiveScale() or 1
-    local targetY = cy / scale
-    if dragBox._dragStartCursorY and dragBox._dragStartTop then
-      local deltaY = targetY - dragBox._dragStartCursorY
-      dragBox:ClearAllPoints()
-      dragBox:SetPoint("TOPLEFT", Flow.contentFrame, "TOPLEFT", 0, dragBox._dragStartTop + deltaY)
-    end
-    dropTargetSlot = ComputeDropSlotFromCursor()
-    UpdateDropIndicatorVisual(dropTargetSlot)
-  end)
-end
-
-local function EndCardDrag(box)
-  if not box then return end
-  box:SetScript("OnUpdate", nil)
-  box:SetFrameStrata("DIALOG")
-  HideDropIndicator()
-
-  local srcIdx = draggingCardIdx
-  local dstSlot = dropTargetSlot
-  draggingCardIdx = nil
-  dropTargetSlot = nil
-
-  if srcIdx and dstSlot and Flow.currentCards and #Flow.currentCards > 1 then
-    local movedCard = table.remove(Flow.currentCards, srcIdx)
-    if movedCard then
-      local insertIdx = dstSlot
-      if srcIdx < dstSlot then
-        insertIdx = dstSlot - 1
-      end
-      insertIdx = math.max(1, math.min(#Flow.currentCards + 1, insertIdx))
-      table.insert(Flow.currentCards, insertIdx, movedCard)
-      local foundActive = false
-      for _, c in ipairs(Flow.currentCards) do
-        if not c.isUserPassive and (not foundActive or c.inProximity) then
-          foundActive = true
-          c.isActive = true
-          c.isPassive = false
-        else
-          c.isActive = false
-          c.isPassive = true
-        end
-      end
-      Flow:PersistCustomOrderFromCards(Flow.currentCards)
-      Flow:RenderAllCards()
-      return
-    end
-  end
-  Flow:RenderAllCards()
 end
 
 function Flow:GetOrCreateSectionHeader(idx)
@@ -2102,98 +1919,8 @@ function Flow:GetOrCreateCardBox(cardIndex)
   box:SetWidth(GetCurrentCardWidth())
   box:EnableMouse(true)
   if box.SetBackdrop then
-    box:SetBackdrop({
-      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 8, edgeSize = 10,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
+    box:SetBackdrop(NS.BACKDROP)
   end
-
-  local dragHandle = CreateFrame("Frame", nil, box)
-  dragHandle:SetWidth(DRAG_HANDLE_WIDTH)
-  dragHandle:SetPoint("TOPLEFT", box, "TOPLEFT", 3, -3)
-  dragHandle:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 3, 3)
-  dragHandle:EnableMouse(true)
-  dragHandle:RegisterForDrag("LeftButton")
-
-  local handleBg = dragHandle:CreateTexture(nil, "BACKGROUND")
-  handleBg:SetAllPoints()
-  handleBg:SetTexture("Interface\\Buttons\\WHITE8x8")
-  handleBg:SetVertexColor(0.16, 0.19, 0.25, 0.70)
-  dragHandle.bg = handleBg
-
-  local handleHl = dragHandle:CreateTexture(nil, "HIGHLIGHT")
-  handleHl:SetAllPoints()
-  handleHl:SetTexture("Interface\\Buttons\\WHITE8x8")
-  handleHl:SetVertexColor(1.0, 0.82, 0.15, 0.22)
-  dragHandle.hl = handleHl
-
-  local handleSep = dragHandle:CreateTexture(nil, "ARTWORK")
-  handleSep:SetWidth(1)
-  handleSep:SetPoint("TOPRIGHT", dragHandle, "TOPRIGHT", 0, 0)
-  handleSep:SetPoint("BOTTOMRIGHT", dragHandle, "BOTTOMRIGHT", 0, 0)
-  handleSep:SetTexture("Interface\\Buttons\\WHITE8x8")
-  handleSep:SetVertexColor(0.30, 0.34, 0.42, 0.60)
-  dragHandle.sep = handleSep
-
-  dragHandle.gripDots = {}
-  local dotOffsets = {
-    { -3, 5 }, { 3, 5 },
-    { -3, 0 }, { 3, 0 },
-    { -3, -5 }, { 3, -5 },
-  }
-  for i, off in ipairs(dotOffsets) do
-    local dot = dragHandle:CreateTexture(nil, "OVERLAY")
-    dot:SetSize(2, 2)
-    dot:SetPoint("CENTER", dragHandle, "CENTER", off[1], off[2])
-    dot:SetTexture("Interface\\Buttons\\WHITE8x8")
-    dot:SetVertexColor(0.65, 0.70, 0.78, 0.75)
-    dragHandle.gripDots[i] = dot
-  end
-
-  dragHandle:SetScript("OnEnter", function(selfHandle)
-    GameTooltip:SetOwner(selfHandle, "ANCHOR_LEFT")
-    GameTooltip:AddLine(L_DRAG_CARD)
-    GameTooltip:Show()
-  end)
-  dragHandle:SetScript("OnLeave", function()
-    GameTooltip:Hide()
-  end)
-  dragHandle:SetScript("OnDragStart", function()
-    local _, cy = GetCursorPosition()
-    local scale = box:GetEffectiveScale() or 1
-    box._dragStartCursorY = cy / scale
-    box._dragStartTop = box._baseTopOffset and (-box._baseTopOffset) or 0
-    BeginCardDrag(box, box.cardIndex)
-  end)
-  dragHandle:SetScript("OnDragStop", function()
-    box._dragStartCursorY = nil
-    box._dragStartTop = nil
-    EndCardDrag(box)
-  end)
-  dragHandle:SetScript("OnMouseDown", function(_, button)
-    if button == "RightButton" and box.cardKey and not Flow.showingIgnoredView then
-      Flow:ToggleCardPassive(box.cardKey)
-      return
-    end
-    if button == "LeftButton" and draggingCardIdx == nil then
-      local _, cy = GetCursorPosition()
-      local scale = box:GetEffectiveScale() or 1
-      box._dragStartCursorY = cy / scale
-      box._dragStartTop = box._baseTopOffset and (-box._baseTopOffset) or 0
-      BeginCardDrag(box, box.cardIndex)
-    end
-  end)
-  dragHandle:SetScript("OnMouseUp", function(_, button)
-    if button == "LeftButton" and draggingCardIdx == box.cardIndex then
-      box._dragStartCursorY = nil
-      box._dragStartTop = nil
-      EndCardDrag(box)
-    end
-  end)
-
-  box.dragHandle = dragHandle
 
   local charLabel = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   charLabel:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 10, 6)
@@ -2201,15 +1928,28 @@ function Flow:GetOrCreateCardBox(cardIndex)
   charLabel:Hide()
   box.charLabel = charLabel
 
-  box:SetScript("OnMouseDown", function(selfBox, button)
-    if button == "RightButton" and selfBox.cardKey and not Flow.showingIgnoredView then
-      Flow:ToggleCardPassive(selfBox.cardKey)
-    end
-  end)
-
   box.questButtons = {}
   self.cardBoxes[cardIndex] = box
   return box
+end
+
+-- Beside the window, level with the hovered row; left of it when the right has no room
+local function PlaceQuestTooltip(row, hasCards)
+  local tip = NS.Tooltip
+  local tipScale, flowScale = tip:GetEffectiveScale(), Flow:GetEffectiveScale()
+  local needed = (tip:GetWidth() + TOOLTIP_GAP + (hasCards and (230 + TOOLTIP_GAP) or 0)) * tipScale
+  local screenRight = UIParent:GetRight() * UIParent:GetEffectiveScale()
+  local roomRight = screenRight - Flow:GetRight() * flowScale
+  local openLeft = roomRight < needed and Flow:GetLeft() * flowScale > roomRight
+  local y = (row:GetTop() * row:GetEffectiveScale() - Flow:GetTop() * flowScale) / tipScale
+
+  tip.openLeft = openLeft
+  tip:ClearAllPoints()
+  if openLeft then
+    tip:SetPoint("TOPRIGHT", Flow, "TOPLEFT", -TOOLTIP_GAP, y)
+  else
+    tip:SetPoint("TOPLEFT", Flow, "TOPRIGHT", TOOLTIP_GAP, y)
+  end
 end
 
 function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
@@ -2232,53 +1972,38 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   btn.text:SetFont(fontPath, TheFlowDB.fontSize or 12, flags)
   btn.strikeLines = {}
 
-  local actionBtn = CreateFrame("Button", nil, btn)
-  actionBtn:SetSize(18, 18)
-  actionBtn:SetPoint("TOPRIGHT", 0, -2)
-  actionBtn:RegisterForClicks("LeftButtonUp")
-  local actionIcon = actionBtn:CreateTexture(nil, "ARTWORK")
-  actionIcon:SetAllPoints()
-  actionBtn.icon = actionIcon
-  local actionHighlight = actionBtn:CreateTexture(nil, "HIGHLIGHT")
-  actionHighlight:SetAllPoints()
-  actionHighlight:SetColorTexture(1, 0.3, 0.3, 0.25)
-  actionBtn:SetScript("OnEnter", function(selfBtn)
-    GameTooltip:SetOwner(selfBtn, "ANCHOR_RIGHT")
-    GameTooltip:AddLine(box.isIgnoredCard and L.UNIGNORE_TIP or L.IGNORE_TIP)
-    GameTooltip:Show()
-  end)
-  actionBtn:SetScript("OnLeave", function()
-    if Flow.questTooltipPinned and IsShiftKeyDown() then return end
-    GameTooltip:Hide()
-  end)
-  btn.actionBtn = actionBtn
+  -- Quest item icon: framed like the header buttons, mouse off so clicks reach the quest row
+  local itemIcon = CreateHeaderIconButton(btn, HEADER_BTN_SIZE)
+  itemIcon:EnableMouse(false)
+  itemIcon:Hide()
+  btn.itemIcon = itemIcon
 
   btn:SetScript("OnEnter", function(selfBtn)
     local qData = selfBtn.questData
     if qData then
       Flow:HighlightQuestOnMap(qData, false)
     end
-    GameTooltip:SetOwner(selfBtn, "ANCHOR_RIGHT")
+    NS.Tooltip:SetOwner(selfBtn, "ANCHOR_NONE")
     if qData then
       if qData.status == "Failed" then
-        GameTooltip:AddLine("|cffff3333" .. L_FAILED_LABEL .. "|r")
+        NS.Tooltip:AddLine("|cffff3333" .. L_FAILED_LABEL .. "|r")
       end
 
       local isNotStarted = (qData.status == "Available" or qData.status == "ChainLocked")
       if isNotStarted then
         if qData.starterLabel and qData.starterLabel ~= "" then
-          GameTooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
+          NS.Tooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
         end
       else
         if qData.finisherLabel and qData.finisherLabel ~= "" then
-          GameTooltip:AddLine(string.format("|cff34d399" .. L_TAKER_LABEL .. "|r", qData.finisherLabel))
+          NS.Tooltip:AddLine(string.format("|cff34d399" .. L_TAKER_LABEL .. "|r", qData.finisherLabel))
         end
         if qData.starterLabel and qData.starterLabel ~= "" then
-          GameTooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
+          NS.Tooltip:AddLine(string.format("|cff60a5fa" .. L_GIVER_LABEL .. "|r", qData.starterLabel))
         end
       end
 
-      GameTooltip:AddLine(string.format(L.QUEST_ID_FMT, qData.questID))
+      NS.Tooltip:AddLine(string.format(L.QUEST_ID_FMT, qData.questID))
 
       local dropSources = (type(qData.dropSources) == "table") and qData.dropSources or {}
       local matchedDropIdx = {}
@@ -2309,23 +2034,23 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
         local prefix = "    |cffffd100" .. L.DROPS_FROM .. "|r "
         local plainPrefix = "    " .. tostring(L.DROPS_FROM):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. " "
         local indentSpaces = string.rep(" ", #plainPrefix)
-        GameTooltip:AddLine(prefix .. topThreeNames[1], 0.90, 0.90, 0.90)
+        NS.Tooltip:AddLine(prefix .. topThreeNames[1], 0.90, 0.90, 0.90)
         for i = 2, #topThreeNames do
-          GameTooltip:AddLine(indentSpaces .. topThreeNames[i], 0.90, 0.90, 0.90)
+          NS.Tooltip:AddLine(indentSpaces .. topThreeNames[i], 0.90, 0.90, 0.90)
         end
       end
 
       local tipObjectives = qData.fullObjectives or qData.objectives or {}
       if #tipObjectives > 0 then
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(L.OBJECTIVES_HDR)
+        NS.Tooltip:AddLine(" ")
+        NS.Tooltip:AddLine(L.OBJECTIVES_HDR)
         for _, objEntry in ipairs(tipObjectives) do
           local objText = (type(objEntry) == "table") and objEntry.text or tostring(objEntry)
           local isDone = (type(objEntry) == "table") and objEntry.done
           if isDone then
-            GameTooltip:AddLine(" - " .. objText, 0.50, 0.50, 0.50)
+            NS.Tooltip:AddLine(" - " .. objText, 0.50, 0.50, 0.50)
           else
-            GameTooltip:AddLine(" - " .. objText, 0.90, 0.90, 0.90)
+            NS.Tooltip:AddLine(" - " .. objText, 0.90, 0.90, 0.90)
           end
           if #dropSources > 0 then
             local objLower = string.lower(objText)
@@ -2351,7 +2076,7 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
             local topThreeNames = GetTopThreeMobNames(ds)
             if #topThreeNames > 0 then
               if #dropSources > 1 or #tipObjectives == 0 then
-                GameTooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
+                NS.Tooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
               end
               AddDropMobLines(topThreeNames)
             end
@@ -2360,10 +2085,10 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
       end
 
       if #sourceItems > 0 then
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(L.COLLECT_HDR)
+        NS.Tooltip:AddLine(" ")
+        NS.Tooltip:AddLine(L.COLLECT_HDR)
         for _, ds in ipairs(sourceItems) do
-          GameTooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
+          NS.Tooltip:AddLine(" - " .. tostring(ds.item), 0.95, 0.95, 0.95)
           local topThreeNames = GetTopThreeMobNames(ds)
           if #topThreeNames > 0 then
             AddDropMobLines(topThreeNames)
@@ -2371,44 +2096,25 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
         end
       end
 
-      GameTooltip:AddLine(" ")
+      NS.Tooltip:AddLine(" ")
     end
-    GameTooltip:AddLine(L_CLICK_MAP)
-    GameTooltip:AddLine(L_SHIFT_DB)
-    GameTooltip:AddLine(L.SHIFT_MORE_TIP)
-    if not Flow.showingIgnoredView and not TheFlowDB.hideFutureSteps then
-      GameTooltip:AddLine(L_DRAG_CARD)
+    if qData then
+      NS.Tooltip:AddLine(Flow.showingIgnoredView and L.UNIGNORE_TIP or L.IGNORE_TIP)
     end
-    if not Flow.showingIgnoredView then
-      GameTooltip:AddLine(box.isUserPassive and L_RCLICK_ACT or L_RCLICK_INAC)
-    end
-    GameTooltip:Show()
+    NS.Tooltip:AddLine(L_CLICK_MAP)
+    NS.Tooltip:AddLine(L_SHIFT_DB)
+    NS.Tooltip:Show()
 
+    local mobIDs = qData and Flow:CollectQuestObjectiveMobIDs(qData) or {}
+    PlaceQuestTooltip(selfBtn, #mobIDs > 0)
+    Flow:ShowQuestMobInfoCard(mobIDs, NS.Tooltip)
     Flow.hoveredQuestBtn = selfBtn
-    Flow.questTooltipPinned = IsShiftKeyDown() and true or false
-    if IsShiftKeyDown() and qData and Flow.CollectQuestObjectiveMobIDs then
-      local mobIDs = Flow:CollectQuestObjectiveMobIDs(qData)
-      if #mobIDs > 0 and Flow.ShowQuestMobInfoCard then
-        Flow:ShowQuestMobInfoCard(mobIDs, GameTooltip)
-      end
-    end
   end)
-  btn:SetScript("OnLeave", function(selfBtn)
-    if Flow.hoveredQuestBtn == selfBtn then
-      Flow.hoveredQuestBtn = nil
-    end
-    if IsShiftKeyDown() or Flow.questTooltipPinned then
-      if IsShiftKeyDown() then
-        Flow.questTooltipPinned = true
-        return
-      end
-    end
-    Flow.questTooltipPinned = false
-    if Flow.HideQuestMobInfoCard then
-      Flow:HideQuestMobInfoCard()
-    end
+  btn:SetScript("OnLeave", function()
+    Flow.hoveredQuestBtn = nil
+    Flow:HideQuestMobInfoCard()
     Flow:ClearMapHighlight()
-    GameTooltip:Hide()
+    NS.Tooltip:Hide()
   end)
 
   box.questButtons[btnIndex] = btn
@@ -2420,15 +2126,18 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   btn.questData = q
   btn:SetWidth(contentWidth)
   btn.text:SetWidth(contentWidth - QUEST_ACTION_WIDTH - 4)
-  btn.actionBtn.icon:SetTexture(box.isIgnoredCard and "Interface\\Buttons\\UI-RefreshButton" or "Interface\\Buttons\\UI-GroupLoot-Pass-Up")
-  btn.actionBtn:SetScript("OnClick", function()
-    if box.isIgnoredCard then
-      Flow:UnignoreQuest(q.questID)
-    else
-      Flow:IgnoreQuest(q)
-    end
-  end)
-  btn.actionBtn:Show()
+  local itemID = DB:GetQuestItemID(q.questID)
+  local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  local texture = itemID and getInfo and select(5, getInfo(itemID))
+  if texture then
+    btn.itemIcon.icon:SetTexture(texture)
+    -- Stays inside the row, so the hover highlight surrounds it
+    btn.itemIcon:ClearAllPoints()
+    btn.itemIcon:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
+    btn.itemIcon:Show()
+  else
+    btn.itemIcon:Hide()
+  end
 
   local lines = {}
   local isCompleted = (q.status == "Completed")
@@ -2481,7 +2190,9 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   end
 
   btn.text:SetText(table.concat(lines, "\n"))
-  local h = math.max(20, btn.text:GetStringHeight() + 6)
+  -- Rows with an icon are tall enough that icons never overlap
+  local minHeight = texture and (HEADER_BTN_SIZE + 2) or 20
+  local h = math.max(minHeight, btn.text:GetStringHeight() + 6)
   btn:SetHeight(h)
 
   if isCompleted then
@@ -2511,8 +2222,15 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   btn:SetPoint("TOPLEFT", contentLeft, -yOffset)
 
   btn:SetScript("OnClick", function(_, mouseButton)
-    if mouseButton == "RightButton" and box.cardKey and not Flow.showingIgnoredView then
-      Flow:ToggleCardPassive(box.cardKey)
+    if mouseButton == "RightButton" then
+      Flow.hoveredQuestBtn = nil
+      Flow:HideQuestMobInfoCard()
+      NS.Tooltip:Hide()
+      if box.isIgnoredCard then
+        Flow:UnignoreQuest(q.questID)
+      else
+        Flow:IgnoreQuest(q)
+      end
       return
     end
     if IsShiftKeyDown() then
@@ -2543,13 +2261,13 @@ end
 
 function Flow:RenderAllCards()
   self:ClearMapHighlight()
-  HideDropIndicator()
   for _, box in ipairs(self.cardBoxes) do
     for _, b in ipairs(box.questButtons) do
       b.questData = nil
       b:Hide()
     end
     if box.charLabel then box.charLabel:Hide() end
+    if box.emptyText then box.emptyText:Hide() end
     box.isIgnoredCard = false
     box.cardDataRef = nil
     box:Hide()
@@ -2566,14 +2284,12 @@ function Flow:RenderAllCards()
   end
 
   if self.showingIgnoredView then
-    local contentLeft = CARD_CONTENT_LEFT_NO_DRAG
+    local contentLeft = CARD_CONTENT_LEFT
     local cardWidth = GetCurrentCardWidth()
     local contentWidth = cardWidth - contentLeft - 3
     local list = {}
-    if type(TheFlowDB.ignoredCards) == "table" then
-      for _, rec in pairs(TheFlowDB.ignoredCards) do
-        list[#list + 1] = rec
-      end
+    for _, rec in pairs(self:GetIgnoredCards()) do
+      list[#list + 1] = rec
     end
     table.sort(list, function(a, b) return (a.timestamp or 0) > (b.timestamp or 0) end)
 
@@ -2589,10 +2305,9 @@ function Flow:RenderAllCards()
       emptyBox.cardIndex = 1
       emptyBox.cardKey = nil
       emptyBox.isPassive = false
-      emptyBox.isUserPassive = false
-      ApplyCardVisualStyle(emptyBox, false, false)
+      ApplyCardVisualStyle(emptyBox, false)
       local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
-      emptyBtn.actionBtn:Hide()
+      emptyBtn.itemIcon:Hide()
       emptyBtn:SetWidth(cardWidth - 11)
       emptyBtn.text:SetWidth(cardWidth - 15)
       emptyBtn.text:SetText(L.NO_IGNORED)
@@ -2613,10 +2328,9 @@ function Flow:RenderAllCards()
         box.cardIndex = idx
         box.cardKey = rec.cardKey
         box.isPassive = false
-        box.isUserPassive = false
         box.isIgnoredCard = true
         box.cardDataRef = rec
-        ApplyCardVisualStyle(box, true, false)
+        ApplyCardVisualStyle(box, true)
 
         local innerY = 10
         local btnIndex = 0
@@ -2632,7 +2346,6 @@ function Flow:RenderAllCards()
 
         local boxHeight = math.max(38, innerY + 22)
         box:SetHeight(boxHeight)
-        box._baseTopOffset = totalY
         box:ClearAllPoints()
         box:SetPoint("TOPLEFT", 0, -totalY)
         box:Show()
@@ -2647,8 +2360,7 @@ function Flow:RenderAllCards()
   end
 
   local hidePassiveSteps = (TheFlowDB.hideFutureSteps == true)
-  local showDragBar = not hidePassiveSteps
-  local contentLeft = showDragBar and CARD_CONTENT_LEFT_WITH_DRAG or CARD_CONTENT_LEFT_NO_DRAG
+  local contentLeft = CARD_CONTENT_LEFT
   local cardWidth = GetCurrentCardWidth()
   local contentWidth = cardWidth - contentLeft - 3
 
@@ -2667,8 +2379,7 @@ function Flow:RenderAllCards()
     emptyBox.cardIndex = 1
     emptyBox.cardKey = nil
     emptyBox.isPassive = false
-    emptyBox.isUserPassive = false
-    ApplyCardVisualStyle(emptyBox, true, showDragBar)
+    ApplyCardVisualStyle(emptyBox, true)
 
     if not emptyBox.emptyText then
       local et = emptyBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -2684,7 +2395,6 @@ function Flow:RenderAllCards()
     local eh = math.max(36, emptyBox.emptyText:GetStringHeight() + 8)
 
     emptyBox:SetHeight(eh + 20)
-    emptyBox._baseTopOffset = 0
     emptyBox:ClearAllPoints()
     emptyBox:SetPoint("TOPLEFT", 0, 0)
     emptyBox:Show()
@@ -2730,11 +2440,10 @@ function Flow:RenderAllCards()
     box.cardIndex = cardIdx
     box.cardKey = cardData.cardKey
     box.isPassive = isPassiveCard
-    box.isUserPassive = cardData.isUserPassive and true or false
     box.isIgnoredCard = false
     box.cardDataRef = cardData
 
-    ApplyCardVisualStyle(box, not isPassiveCard, showDragBar)
+    ApplyCardVisualStyle(box, not isPassiveCard)
 
     local innerY = 10
     local btnIndex = 0
@@ -2748,7 +2457,6 @@ function Flow:RenderAllCards()
 
     local boxHeight = math.max(28, innerY + 6)
     box:SetHeight(boxHeight)
-    box._baseTopOffset = totalY
     box:ClearAllPoints()
     box:SetPoint("TOPLEFT", 0, -totalY)
     box:Show()
@@ -2905,14 +2613,9 @@ function Flow:ShowQuestRecord(questID)
     inf:SetScript("OnDragStart", inf.StartMoving)
     inf:SetScript("OnDragStop", inf.StopMovingOrSizing)
     if inf.SetBackdrop then
-      inf:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 14,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-      })
+      inf:SetBackdrop(NS.BACKDROP)
       inf:SetBackdropColor(0.05, 0.06, 0.08, 0.97)
-      inf:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+      inf:SetBackdropBorderColor(unpack(NS.BORDER))
     end
     local hdr = inf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     hdr:SetPoint("TOPLEFT", 12, -10)
@@ -2955,7 +2658,10 @@ function Flow:CollectQuestObjectiveMobIDs(qData)
   local function add(id)
     if type(id) == "number" and id > 0 and not seen[id] then
       seen[id] = true
-      ids[#ids + 1] = id
+      -- An ID without a creature name is not a creature: show no card
+      if not DB:GetNpcName(id):match("^NPC #%d+$") then
+        ids[#ids + 1] = id
+      end
     end
   end
   if not qData then
@@ -2997,7 +2703,13 @@ function Flow:CollectQuestObjectiveMobIDs(qData)
     for _, ds in ipairs(qData.dropSources) do
       if not isLabelDone(ds.item) and type(ds.sourceEntries) == "table" then
         for _, se in ipairs(ds.sourceEntries) do
-          add(se.id or se.npcID)
+          -- Object IDs are a separate number space from creature IDs
+          if not se.isObject then
+            add(se.id or se.npcID)
+          elseif not seen["o" .. se.id] then
+            seen["o" .. se.id] = true
+            ids[#ids + 1] = { objectID = se.id, name = se.name, itemID = se.itemID }
+          end
         end
       end
     end
@@ -3024,11 +2736,13 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
     return
   end
 
-  local anchor = anchorFrame or GameTooltip
+  local anchor = anchorFrame or NS.Tooltip
   local uniqueIDs = {}
   local seen = {}
   for _, id in ipairs(npcIDs) do
-    if type(id) == "number" and id > 0 and not seen[id] then
+    if type(id) == "table" then
+      uniqueIDs[#uniqueIDs + 1] = id
+    elseif type(id) == "number" and id > 0 and not seen[id] then
       seen[id] = true
       uniqueIDs[#uniqueIDs + 1] = id
     end
@@ -3040,7 +2754,8 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
 
   local keyParts = {}
   for i = 1, #uniqueIDs do
-    keyParts[i] = tostring(uniqueIDs[i])
+    local id = uniqueIDs[i]
+    keyParts[i] = type(id) == "table" and ("o" .. id.objectID) or tostring(id)
   end
   local newKey = tostring(anchor) .. ":" .. table.concat(keyParts, ",")
   if questMobInfoCardsKey == newKey then
@@ -3057,14 +2772,9 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
       card:SetFrameStrata("TOOLTIP")
       card:SetClampedToScreen(true)
       if card.SetBackdrop then
-        card:SetBackdrop({
-          bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-          edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-          tile = true, tileSize = 16, edgeSize = 14,
-          insets = { left = 3, right = 3, top = 3, bottom = 3 },
-        })
+        card:SetBackdrop(NS.BACKDROP)
         card:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-        card:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+        card:SetBackdropBorderColor(unpack(NS.BORDER))
       end
 
       local portraitBg = card:CreateTexture(nil, "BACKGROUND")
@@ -3077,6 +2787,10 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
       portrait:SetPoint("LEFT", 10, 0)
       card.portrait = portrait
       card.levelBadge = CreatePortraitLevelBadge(card, portrait)
+
+      -- Objects have no model to show: use the icon of the item they give
+      card.icon = card:CreateTexture(nil, "ARTWORK")
+      card.icon:SetAllPoints(portraitBg)
 
       card.name = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
       card.name:SetPoint("TOPLEFT", portrait, "TOPRIGHT", 10, 6)
@@ -3096,28 +2810,46 @@ function Flow:ShowQuestMobInfoCard(npcIDs, anchorFrame)
       questMobInfoCards[idx] = card
     end
 
-    local info = DB:GetNpcInfo(npcID) or {}
-    local rank = info.rank or 0
-    local colorHex = (rank >= 1 and rank <= 4) and GetEliteRankColorHex(rank) or "|cffe6e6e6"
-    local rankText = ELITE_RANK_LABELS[rank] or "Normal"
-    local mobName = info.name or DB:GetNpcName(npcID)
-    local record = TheFlowDB and TheFlowDB.eliteMobCatalog and TheFlowDB.eliteMobCatalog[npcID]
-
-    card.name:SetText(colorHex .. mobName .. "|r")
-    card.rank:SetText(colorHex .. rankText .. "|r")
-    if type(record) == "table" then
-      card.status:SetText(record.killed and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r")
-        or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"))
-    else
+    local isObject = type(npcID) == "table"
+    card.portrait:SetShown(not isObject)
+    card.icon:SetShown(isObject)
+    if isObject then
+      local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+      local texture = npcID.itemID and getInfo and select(5, getInfo(npcID.itemID))
+      card.icon:SetTexture(texture or "Interface\\Icons\\INV_Misc_QuestionMark")
+      card.name:SetText("|cffe6e6e6" .. npcID.name .. "|r")
+      card.rank:SetText("|cff9ca3af" .. L.OBJECT .. "|r")
       card.status:SetText("")
-    end
+      card.levelBadge:Hide()
+    else
+      local info = DB:GetNpcInfo(npcID) or {}
+      local rank = info.rank or 0
+      local colorHex = (rank >= 1 and rank <= 4) and GetEliteRankColorHex(rank) or "|cffe6e6e6"
+      local rankText = ELITE_RANK_LABELS[rank] or "Normal"
+      local mobName = info.name or DB:GetNpcName(npcID)
+      local record = TheFlowDB and TheFlowDB.eliteMobCatalog and TheFlowDB.eliteMobCatalog[npcID]
 
-    ApplyStaticMobPortrait(card.portrait, npcID)
-    UpdatePortraitLevelBadge(card.levelBadge, info, rank)
+      card.name:SetText(colorHex .. mobName .. "|r")
+      card.rank:SetText(colorHex .. rankText .. "|r")
+      if type(record) == "table" then
+        card.status:SetText(record.killed and ("|cff9ca3af" .. L.ELITE_MOBS_KILLED .. "|r")
+          or ("|cffff5555" .. L.ELITE_MOBS_NOT_KILLED .. "|r"))
+      else
+        card.status:SetText("")
+      end
+
+      ApplyStaticMobPortrait(card.portrait, npcID)
+      UpdatePortraitLevelBadge(card.levelBadge, info, rank)
+    end
 
     card:ClearAllPoints()
     if idx == 1 then
-      card:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 6, 0)
+      -- Cards continue away from the window, on the same side as the tooltip
+      if anchor.openLeft then
+        card:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -TOOLTIP_GAP, 0)
+      else
+        card:SetPoint("TOPLEFT", anchor, "TOPRIGHT", TOOLTIP_GAP, 0)
+      end
     else
       card:SetPoint("TOPLEFT", questMobInfoCards[idx - 1], "BOTTOMLEFT", 0, -4)
     end
@@ -3138,14 +2870,9 @@ function Flow:ToggleDungeonSearchFrame()
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
     if frame.SetBackdrop then
-      frame:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 14,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-      })
+      frame:SetBackdrop(NS.BACKDROP)
       frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-      frame:SetBackdropBorderColor(0.85, 0.65, 0.2, 0.95)
+      frame:SetBackdropBorderColor(unpack(NS.BORDER))
     end
     frame:Hide()
 
@@ -3238,26 +2965,3 @@ function Flow:ToggleDungeonSearchFrame()
     self.dungeonSearchFrame:Show()
   end
 end
-
-local questTooltipModFrame = CreateFrame("Frame")
-questTooltipModFrame:RegisterEvent("MODIFIER_STATE_CHANGED")
-questTooltipModFrame:SetScript("OnEvent", function(_, _, key)
-  if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
-  if IsShiftKeyDown() then
-    local btn = Flow.hoveredQuestBtn
-    if btn and btn.questData then
-      Flow.questTooltipPinned = true
-      local mobIDs = Flow:CollectQuestObjectiveMobIDs(btn.questData)
-      if #mobIDs > 0 then
-        Flow:ShowQuestMobInfoCard(mobIDs, GameTooltip)
-      end
-    end
-  else
-    Flow:HideQuestMobInfoCard()
-    if Flow.questTooltipPinned and not Flow.hoveredQuestBtn then
-      Flow.questTooltipPinned = false
-      Flow:ClearMapHighlight()
-      GameTooltip:Hide()
-    end
-  end
-end)

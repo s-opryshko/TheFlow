@@ -522,6 +522,24 @@ local function GetPrimaryDropMobsForItem(itemID, areaID, uiMapID)
   return list
 end
 
+-- World objects that yield the item, filling up to three source names
+local function AddObjectSources(itemID, names, sourceEntries)
+  if #names >= 3 then return end
+  local objDroppers = DB:GetItemObjectDrops(itemID)
+  if type(objDroppers) ~= "table" then return end
+  for _, objEntry in ipairs(objDroppers) do
+    if #names >= 3 then break end
+    local objID = type(objEntry) == "table" and objEntry[1] or objEntry
+    if objID then
+      local objName = DB:GetObjectName(objID)
+      if objName and objName ~= "" and not objName:match("^Object #%d+$") then
+        names[#names + 1] = objName
+        sourceEntries[#sourceEntries + 1] = { id = objID, name = objName, isObject = true, itemID = itemID }
+      end
+    end
+  end
+end
+
 local function BuildQuestDropSources(q, areaID, uiMapID)
   local out = {}
   local seenItemIDs = {}
@@ -537,6 +555,7 @@ local function BuildQuestDropSources(q, areaID, uiMapID)
           names[#names + 1] = mobs[i].name
           sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
         end
+        AddObjectSources(itemID, names, sourceEntries)
         if #names > 0 then
           local itemName = (item[2] and item[2] ~= "") and item[2] or DB:GetItemName(itemID)
           out[#out + 1] = {
@@ -563,22 +582,7 @@ local function BuildQuestDropSources(q, areaID, uiMapID)
       sourceEntries[#sourceEntries + 1] = { id = mobs[i].id, name = mobs[i].name }
     end
 
-    if #names < 3 then
-      local objDroppers = DB:GetItemObjectDrops(itemID)
-      if type(objDroppers) == "table" then
-        for _, objEntry in ipairs(objDroppers) do
-          if #names >= 3 then break end
-          local objID = type(objEntry) == "table" and objEntry[1] or objEntry
-          if objID then
-            local objName = DB:GetObjectName(objID)
-            if objName and objName ~= "" and not objName:match("^Object #%d+$") then
-              names[#names + 1] = objName
-              sourceEntries[#sourceEntries + 1] = { id = objID, name = objName }
-            end
-          end
-        end
-      end
-    end
+    AddObjectSources(itemID, names, sourceEntries)
 
     out[#out + 1] = {
       item = itemName,
@@ -957,9 +961,26 @@ local function BuildGroupKey(members)
   return "G:" .. table.concat(ids, "_")
 end
 
+-- Hidden quests of the current character
+function Flow:GetIgnoredCards()
+  TheFlowDB.ignoredByChar = TheFlowDB.ignoredByChar or {}
+  local current = GetCurrentCharacterKey()
+
+  -- Move records saved account-wide by older versions to whoever hid them
+  for key, record in pairs(TheFlowDB.ignoredCards or {}) do
+    local owner = type(record) == "table" and record.character or current
+    TheFlowDB.ignoredByChar[owner] = TheFlowDB.ignoredByChar[owner] or {}
+    TheFlowDB.ignoredByChar[owner][key] = record
+  end
+  TheFlowDB.ignoredCards = nil
+
+  TheFlowDB.ignoredByChar[current] = TheFlowDB.ignoredByChar[current] or {}
+  return TheFlowDB.ignoredByChar[current]
+end
+
 function Flow:RebuildIgnoredQuestIndex()
   local ignoredQuestIDs = {}
-  for key, record in pairs(TheFlowDB.ignoredCards or {}) do
+  for key, record in pairs(self:GetIgnoredCards()) do
     local questID = type(key) == "string" and tonumber(key:match("^Q:(%d+)$"))
     if questID then
       ignoredQuestIDs[questID] = true
@@ -982,9 +1003,9 @@ end
 
 function Flow:IgnoreQuest(q)
   if not q or not q.questID then return end
-  TheFlowDB.ignoredCards = TheFlowDB.ignoredCards or {}
+  local ignoredCards = self:GetIgnoredCards()
   local key = "Q:" .. tostring(q.questID)
-  TheFlowDB.ignoredCards[key] = {
+  ignoredCards[key] = {
     cardKey = key,
     character = GetCurrentCharacterKey(),
     timestamp = time and time() or 0,
@@ -1008,10 +1029,11 @@ function Flow:IgnoreQuest(q)
 end
 
 function Flow:UnignoreQuest(questID)
-  if not questID or type(TheFlowDB.ignoredCards) ~= "table" then return end
-  for key, record in pairs(TheFlowDB.ignoredCards) do
+  if not questID then return end
+  local ignoredCards = self:GetIgnoredCards()
+  for key, record in pairs(ignoredCards) do
     if key == "Q:" .. tostring(questID) then
-      TheFlowDB.ignoredCards[key] = nil
+      ignoredCards[key] = nil
     end
     if type(record) == "table" and type(record.orderedQuests) == "table" then
       for i = #record.orderedQuests, 1, -1 do
@@ -1021,7 +1043,7 @@ function Flow:UnignoreQuest(questID)
         end
       end
       if #record.orderedQuests == 0 then
-        TheFlowDB.ignoredCards[key] = nil
+        ignoredCards[key] = nil
       end
     end
   end
@@ -1042,16 +1064,6 @@ local function FilterIgnoredQuests(card)
   return true
 end
 
-function Flow:PersistCustomOrderFromCards(cards)
-  if type(cards) ~= "table" then return end
-  TheFlowDB.customCardOrder = {}
-  for idx, c in ipairs(cards) do
-    if c.cardKey then
-      TheFlowDB.customCardOrder[c.cardKey] = idx
-    end
-  end
-end
-
 local STATUS_SORT_ORDER = {
   TurnIn = 1,
   Failed = 2,
@@ -1066,6 +1078,46 @@ local function SharesAnyKey(setA, setB)
     if setB[k] then
       return true
     end
+  end
+  return false
+end
+
+-- True when the database knows where at least one objective of the quest is
+local function HasLocatedObjective(q)
+  local function any(list)
+    return type(list) == "table" and next(list) ~= nil
+  end
+  local obj = type(q.objectives) == "table" and q.objectives or {}
+  for _, creature in ipairs(obj[1] or {}) do
+    if type(creature) == "table" and any(DB:GetNpcSpawns(creature[1])) then return true end
+  end
+  for _, gameObj in ipairs(obj[2] or {}) do
+    if type(gameObj) == "table" and any(DB:GetObjectSpawns(gameObj[1])) then return true end
+  end
+  for _, item in ipairs(obj[3] or {}) do
+    local itemID = type(item) == "table" and item[1]
+    if itemID and (any(DB:GetItemDropNpcs(itemID)) or any(DB:GetItemObjectDrops(itemID))) then
+      return true
+    end
+  end
+  for _, entry in ipairs(type(q.requiredSourceItems) == "table" and q.requiredSourceItems or {}) do
+    local itemID = type(entry) == "table" and entry[1] or entry
+    if any(DB:GetItemDropNpcs(itemID)) or any(DB:GetItemObjectDrops(itemID)) then return true end
+  end
+  return any(q.extraObjectives) or (type(q.triggerEnd) == "table" and any(q.triggerEnd[2]))
+end
+
+-- True when the database knows where a quest is taken or turned in
+local function HasLocatedGiver(by)
+  if type(by) ~= "table" then return false end
+  for _, npcID in ipairs(by[1] or {}) do
+    if next(DB:GetNpcSpawns(npcID) or {}) then return true end
+  end
+  for _, objID in ipairs(by[2] or {}) do
+    if next(DB:GetObjectSpawns(objID) or {}) then return true end
+  end
+  for _, itemID in ipairs(by[3] or {}) do
+    if next(DB:GetItemDropNpcs(itemID) or {}) or next(DB:GetItemObjectDrops(itemID) or {}) then return true end
   end
   return false
 end
@@ -1250,7 +1302,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             killMobs[npcID] = true
             local spawns = DB:GetNpcSpawns(npcID)
             if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
-              hasObjectiveInZone = true
+              hasObjectiveInZone = hasObjectiveInZone or not isObjDone
               if (status == "InProgress" and not isObjDone) or dist >= 999 then
                 dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
               end
@@ -1271,7 +1323,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
             local isObjDone = (status == "InProgress") and IsObjectiveDone(oLabel)
             local spawns = DB:GetObjectSpawns(objID)
             if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
-              hasObjectiveInZone = true
+              hasObjectiveInZone = hasObjectiveInZone or not isObjDone
               if (status == "InProgress" and not isObjDone) or dist >= 999 then
                 dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
               end
@@ -1297,7 +1349,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
                 killMobs[idVal] = true
                 local spawns = DB:GetNpcSpawns(idVal)
                 if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
-                  hasObjectiveInZone = true
+                  hasObjectiveInZone = hasObjectiveInZone or not isObjDone
                   if (status == "InProgress" and not isObjDone) or dist >= 999 then
                     dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
                   end
@@ -1312,7 +1364,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
               for _, objID in ipairs(objDroppers) do
                 local spawns = DB:GetObjectSpawns(objID)
                 if HasSpawnInZone(spawns, targetAreaID, targetUiMapID) then
-                  hasObjectiveInZone = true
+                  hasObjectiveInZone = hasObjectiveInZone or not isObjDone
                   if (status == "InProgress" and not isObjDone) or dist >= 999 then
                     dist, bestCoord = CalcMinDistAndBestCoord(spawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
                   end
@@ -1339,7 +1391,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     if type(q.sourceItemId) == "number" and q.sourceItemId > 0 then
       local found, nd, nb = AddItemSourceSpawns(q.sourceItemId, status, killMobs, mapCoords, dist, bestCoord)
-      if found then hasObjectiveInZone = true end
+      if found and not HasLocatedObjective(q) then hasObjectiveInZone = true end
       dist, bestCoord = nd, nb
     end
 
@@ -1355,7 +1407,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
           for zoneID, coords in pairs(extra[1]) do
             local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
             if (zoneID == targetAreaID or zoneID == targetUiMapID or (targetUiMapID and zMapID == targetUiMapID)) and type(coords) == "table" then
-              hasObjectiveInZone = true
+              hasObjectiveInZone = hasObjectiveInZone or not isObjDone
               local fakeSpawns = { [targetAreaID > 0 and targetAreaID or zoneID] = coords }
               if (status == "InProgress" and not isObjDone) or dist >= 999 then
                 dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord, eRadius)
@@ -1376,7 +1428,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       for zoneID, coords in pairs(q.triggerEnd[2]) do
         local zMapID = (DB.GetUiMapID and DB:GetUiMapID(zoneID)) or nil
         if (zoneID == targetAreaID or zoneID == targetUiMapID or (targetUiMapID and zMapID == targetUiMapID)) and type(coords) == "table" then
-          hasObjectiveInZone = true
+          hasObjectiveInZone = hasObjectiveInZone or not isObjDone
           local fakeSpawns = { [targetAreaID > 0 and targetAreaID or zoneID] = coords }
           if (status == "InProgress" and not isObjDone) or dist >= 999 then
             dist, bestCoord = CalcMinDistAndBestCoord(fakeSpawns, targetAreaID, targetUiMapID, px, py, dist, bestCoord)
@@ -1388,20 +1440,26 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
     end
 
-    local hasNoCoords = (#mapCoords == 0 and bestCoord == nil and dist >= 999)
-    local isNoCoordZoneMatch = hasNoCoords and zoneMatchesSort
-
+    -- Each status has its own location. The quest's zone category is only used
+    -- when the database doesn't know that location.
     local relevantHere = false
-    if status == "Available" then
+    if status == "Available" or status == "Failed" then
+      -- Not taken (or to be retaken): where the quest is given
       if TheFlowDB.viewMode == "dungeon" then
         relevantHere = zoneMatchesSort or hasStarterInZone or hasFinisherInZone
       else
-        relevantHere = hasStarterInZone or isNoCoordZoneMatch
+        relevantHere = hasStarterInZone or (zoneMatchesSort and not HasLocatedGiver(q.startedBy))
       end
-    elseif status == "InProgress" or status == "Failed" then
-      relevantHere = hasObjectiveInZone or hasStarterInZone or (zoneMatchesSort and dist < 999) or isNoCoordZoneMatch
+    elseif status == "InProgress" then
+      -- Active: where the unfinished objectives are
+      if HasLocatedObjective(q) then
+        relevantHere = hasObjectiveInZone
+      else
+        relevantHere = hasObjectiveInZone or hasFinisherInZone or zoneMatchesSort
+      end
     elseif status == "TurnIn" then
-      relevantHere = hasFinisherInZone or hasObjectiveInZone or isNoCoordZoneMatch
+      -- Ready to turn in: where the reward is given
+      relevantHere = hasFinisherInZone or (zoneMatchesSort and not HasLocatedGiver(q.finishedBy))
     elseif status == "Completed" then
       relevantHere = zoneMatchesSort or hasStarterInZone or hasObjectiveInZone or hasFinisherInZone
     elseif status == "ChainLocked" then
@@ -2313,15 +2371,9 @@ function Flow:BuildQuestCards()
         end
       end
     end
-    local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
     table.sort(cards, function(a, b)
       if a.isCompleted ~= b.isCompleted then
         return not a.isCompleted
-      end
-      local ca = customOrder[a.cardKey]
-      local cb = customOrder[b.cardKey]
-      if ca and cb and ca ~= cb then
-        return ca < cb
       end
       return a.primaryQuest.name < b.primaryQuest.name
     end)
@@ -2409,7 +2461,6 @@ function Flow:BuildQuestCards()
     end
   end
 
-  local customOrder = type(TheFlowDB.customCardOrder) == "table" and TheFlowDB.customCardOrder or {}
 
   local pCont, pwx, pwy = MapPosToWorld(zHierarchy.primaryUiMapID, px, py)
   for _, c in ipairs(cards) do
@@ -2429,11 +2480,6 @@ function Flow:BuildQuestCards()
   table.sort(cards, function(a, b)
     if (a.hopDistance or 0) ~= (b.hopDistance or 0) then
       return (a.hopDistance or 0) < (b.hopDistance or 0)
-    end
-    local ca = customOrder[a.cardKey]
-    local cb = customOrder[b.cardKey]
-    if ca and cb and ca ~= cb then
-      return ca < cb
     end
     if math.abs(a.sortDist - b.sortDist) > 0.05 then
       return a.sortDist < b.sortDist
