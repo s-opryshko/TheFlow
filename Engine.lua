@@ -27,6 +27,8 @@ local CLASS_QUEST_SORT_IDS = NS.CLASS_QUEST_SORT_IDS
 local PROFESSION_QUEST_SORT_IDS = NS.PROFESSION_QUEST_SORT_IDS
 
 local playerFaction = UnitFactionGroup("player")
+local _, playerClass = UnitClass("player")
+local _, _, playerRaceID = UnitRace("player")
 
 local CLASS_BITS = {
   WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8, PRIEST = 16,
@@ -289,8 +291,10 @@ local function IsQuestEligible(q, allowReturningPreQuests)
       if bit.band(q.requiredClasses, bitMask) == 0 then return false end
     end
     if type(q.requiredRaces) == "number" and q.requiredRaces > 0 then
-      local factionMask = (playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK
-      if bit.band(q.requiredRaces, factionMask) == 0 then return false end
+      -- Own race bit; unknown races fall back to the whole faction.
+      local raceMask = (playerRaceID and playerRaceID >= 1 and playerRaceID <= 8) and bit.lshift(1, playerRaceID - 1)
+        or ((playerFaction == "Alliance") and ALLIANCE_RACE_MASK or HORDE_RACE_MASK)
+      if bit.band(q.requiredRaces, raceMask) == 0 then return false end
     end
   end
 
@@ -2522,3 +2526,46 @@ end
 
 
 NS.playerFaction = playerFaction
+
+-- /tfnear <questID>: what the addon sees when deciding whether a quest is nearby
+SLASH_THEFLOWNEAR1 = "/tfnear"
+SlashCmdList["THEFLOWNEAR"] = function(msg)
+  local questID = tonumber((msg or ""):match("%d+"))
+  if not questID then
+    print("|cffffd100[The Flow]|r /tfnear 822")
+    return
+  end
+  local function say(text) print("|cffffd100[The Flow]|r " .. text) end
+  local mapID = C_Map.GetBestMapForUnit("player")
+  local zone = DB:ResolveZoneHierarchy(mapID)
+  local pos = zone.primaryUiMapID and C_Map.GetPlayerMapPosition(zone.primaryUiMapID, "player")
+  local px, py
+  if pos then px, py = pos.x * 100, pos.y * 100 end
+  local pCont, pwx, pwy = MapPosToWorld(zone.primaryUiMapID, px, py)
+  say(string.format("map %s, area %s, position %s, %s, world %s, selected zone %s",
+    tostring(zone.primaryUiMapID), tostring(zone.primaryAreaID),
+    px and string.format("%.1f", px) or "?", py and string.format("%.1f", py) or "?",
+    tostring(pCont ~= nil), tostring(TheFlowDB.selectedZoneAreaID)))
+  say("in quest log: " .. tostring(activeQuestMap[questID] ~= nil))
+
+  local found = false
+  for _, card in ipairs((Flow:BuildQuestCards()) or {}) do
+    for _, q in ipairs(card.orderedQuests or {}) do
+      if q.questID == questID then
+        found = true
+        local nearest
+        for _, pt in ipairs(q.mapCoords or {}) do
+          local cont, x, y = MapPosToWorld(q.uiMapID or card.uiMapID, pt.x, pt.y)
+          if cont and cont == pCont then
+            local d = math.sqrt((x - pwx) ^ 2 + (y - pwy) ^ 2)
+            if not nearest or d < nearest then nearest = d end
+          end
+        end
+        say(string.format("status %s, points %d, nearest %s yd, card active %s",
+          tostring(q.status), #(q.mapCoords or {}),
+          nearest and string.format("%.0f", nearest) or "?", tostring(card.isActive)))
+      end
+    end
+  end
+  if not found then say("quest is not in the list for this zone") end
+end

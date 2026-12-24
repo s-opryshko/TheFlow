@@ -230,12 +230,37 @@ end
 
 local function GetCreatureIDFromGUID(guid)
   if IsSecretValue(guid) or type(guid) ~= "string" then return nil end
-  local id = guid:match("^Creature%-%d+%-%d+%-%d+%-(%d+)%-")
-  return id and tonumber(id)
+  -- Creature-0-server-instance-zoneUID-npcID-spawnUID
+  local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+  if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
+  return tonumber(id)
 end
 
 local function IsDragonRank(rank)
   return rank == 1 or rank == 2 or rank == 3 or rank == 4
+end
+
+-- One-time cleanup: sightings used to be saved under the zone number instead of the
+-- NPC ID. Move their kills to the real records (matched by name) and drop them.
+local function RepairEliteMobCatalog(npcIDs)
+  if TheFlowDB.eliteGuidRepaired then return end
+  local known = {}
+  for _, id in ipairs(npcIDs) do known[id] = true end
+
+  local killedNames, bad = {}, {}
+  for id, record in pairs(TheFlowDB.eliteMobCatalog) do
+    if not known[id] then
+      bad[#bad + 1] = id
+      if record.killed and record.name then killedNames[record.name] = true end
+    end
+  end
+  for _, id in ipairs(bad) do
+    TheFlowDB.eliteMobCatalog[id] = nil
+  end
+  for _, record in pairs(TheFlowDB.eliteMobCatalog) do
+    if killedNames[record.name] then record.killed = true end
+  end
+  TheFlowDB.eliteGuidRepaired = true
 end
 
 function Flow:SeedEliteMobCatalogFromDB(force, onDone)
@@ -269,6 +294,8 @@ function Flow:SeedEliteMobCatalogFromDB(force, onDone)
   self.eliteMobCatalogSeeding = true
 
   local function finish()
+    RepairEliteMobCatalog(npcIDs)
+    updated = true
     self.eliteMobCatalogSeeding = false
     self.eliteMobCatalogSeeded = true
     if updated and self.eliteMobFrame and self.eliteMobFrame:IsShown() then
