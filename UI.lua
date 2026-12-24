@@ -1404,6 +1404,8 @@ local function CreateHeaderIconButton(parent, size, iconTexture)
   return btn
 end
 
+NS.CreateHeaderIconButton = CreateHeaderIconButton
+
 local function ShowHeaderButtonTooltip(button, text)
   NS.Tooltip:SetOwner(button, "ANCHOR_TOP")
   NS.Tooltip:SetText(text)

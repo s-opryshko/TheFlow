@@ -1181,19 +1181,39 @@ local function QuestieDBReader()
   end
 end
 
--- First item tied to a quest: objective item, then required or starting item
+-- An item the player has to use: it has an on-use effect. Objective items must also be
+-- quest items (class 12), so food or potions that are only handed in don't count.
+local function IsUsableQuestItem(itemID, questClassOnly)
+  local getSpell = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+  if not getSpell then return false end
+  if questClassOnly then
+    local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if not getInfo or select(6, getInfo(itemID)) ~= 12 then return false end
+  end
+  if getSpell(itemID) then return true end
+  -- Unknown until the item data arrives; a later refresh picks it up
+  if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(itemID) end
+  return false
+end
+
+-- The quest's item to activate, if any: the provided or required item, then objective items
 function DB:GetQuestItemID(questID)
   local _, readQuest = QuestieDBReader()
   local q = readQuest and readQuest(questID) or self:GetQuest(questID)
   if not q then return nil end
-  local function firstID(list)
-    local entry = type(list) == "table" and list[1]
-    local itemID = type(entry) == "table" and entry[1] or entry
-    return type(itemID) == "number" and itemID > 0 and itemID or nil
+  local function firstUsable(list, questClassOnly)
+    if type(list) ~= "table" then return nil end
+    for _, entry in ipairs(list) do
+      local itemID = type(entry) == "table" and entry[1] or entry
+      if type(itemID) == "number" and itemID > 0 and IsUsableQuestItem(itemID, questClassOnly) then
+        return itemID
+      end
+    end
+    return nil
   end
-  local objectiveItem = type(q.objectives) == "table" and firstID(q.objectives[3])
-  local sourceItem = type(q.sourceItemId) == "number" and q.sourceItemId > 0 and q.sourceItemId
-  return objectiveItem or firstID(q.requiredSourceItems) or sourceItem or nil
+  return firstUsable({ q.sourceItemId })
+    or firstUsable(q.requiredSourceItems)
+    or firstUsable(type(q.objectives) == "table" and q.objectives[3], true)
 end
 
 function DB:StartQuestItemIndex()

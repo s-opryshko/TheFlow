@@ -72,6 +72,8 @@ local DEFAULTS = {
   autoSellJunk = true,
   ignoredByChar = {},
   bankSnapshots = {},
+  inventorySnapshots = {},
+  bankShowInventory = false,
 }
 
 function Flow:InitDB()
@@ -83,6 +85,9 @@ function Flow:InitDB()
   end
   if type(TheFlowDB.ignoredByChar) ~= "table" then
     TheFlowDB.ignoredByChar = {}
+  end
+  if type(TheFlowDB.inventorySnapshots) ~= "table" then
+    TheFlowDB.inventorySnapshots = {}
   end
   if type(TheFlowDB.bankSnapshots) ~= "table" then
     TheFlowDB.bankSnapshots = {}

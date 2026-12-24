@@ -666,6 +666,56 @@ local function CaptureCharacterBankSnapshot()
   end
 end
 
+local function CaptureCharacterInventorySnapshot()
+  local getNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+  if not TheFlowDB or not getNumSlots or (getNumSlots(0) or 0) == 0 then return end
+
+  -- Backpack, equipped bags and, where the client has one, the reagent bag
+  local bags = {}
+  for bag = 0, NUM_BAG_SLOTS or 4 do
+    bags[#bags + 1] = bag
+  end
+  local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
+  if reagentBag and (NUM_REAGENTBAG_SLOTS or 0) > 0 then
+    bags[#bags + 1] = reagentBag
+  end
+
+  local items = {}
+  for _, bag in ipairs(bags) do
+    for slot = 1, getNumSlots(bag) or 0 do
+      local item = GetContainerItemSnapshot(bag, slot)
+      if item then
+        item.bag = bag
+        item.slot = slot
+        items[#items + 1] = item
+      end
+    end
+  end
+
+  TheFlowDB.inventorySnapshots = TheFlowDB.inventorySnapshots or {}
+  TheFlowDB.inventorySnapshots[GetCurrentCharacterKey()] = {
+    faction = GetCurrentCharacterFaction(),
+    updatedAt = time and time() or 0,
+    items = items,
+  }
+  if bankSnapshotFrame and bankSnapshotFrame:IsShown() then
+    Flow:RefreshBankSnapshot()
+  end
+end
+
+local inventoryCapturePending = false
+local inventoryFrame = CreateFrame("Frame")
+inventoryFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+inventoryFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+inventoryFrame:SetScript("OnEvent", function()
+  if inventoryCapturePending then return end
+  inventoryCapturePending = true
+  C_Timer.After(1, function()
+    inventoryCapturePending = false
+    CaptureCharacterInventorySnapshot()
+  end)
+end)
+
 function Flow:RefreshBankSnapshot()
   if not bankSnapshotFrame then return end
   local snapshots = type(TheFlowDB.bankSnapshots) == "table" and TheFlowDB.bankSnapshots or {}
@@ -677,9 +727,14 @@ function Flow:RefreshBankSnapshot()
     snapshots[currentCharKey].faction = playerFaction
   end
 
+  -- One view at a time: bank contents or inventories
+  local showInventory = TheFlowDB.bankShowInventory and true or false
+  local source = showInventory and (TheFlowDB.inventorySnapshots or {}) or snapshots
+
+  -- Only characters whose data has been recorded for this view get a section
   local charKeys = {}
-  for charKey, snapshot in pairs(snapshots) do
-    if type(snapshot) == "table" and snapshot.faction == playerFaction then
+  for charKey, snapshot in pairs(source) do
+    if type(snapshot) == "table" and snapshot.faction == playerFaction and type(snapshot.items) == "table" then
       charKeys[#charKeys + 1] = charKey
     end
   end
@@ -688,32 +743,21 @@ function Flow:RefreshBankSnapshot()
   local sections = {}
   local totalItems = 0
   for _, charKey in ipairs(charKeys) do
-    local snapshot = snapshots[charKey]
     local charItems = {}
-    for _, item in ipairs(snapshot and snapshot.items or {}) do
-      if type(item) == "table" and IsBankStorageBag(item.bag) then
-        charItems[#charItems + 1] = {
-          link = item.link,
-          icon = item.icon,
-          count = item.count or 1,
-          bag = item.bag,
-          slot = item.slot,
-          charKey = charKey,
-        }
+    for _, item in ipairs(source[charKey].items) do
+      if type(item) == "table" and (showInventory or IsBankStorageBag(item.bag)) then
+        charItems[#charItems + 1] = item
         totalItems = totalItems + 1
       end
     end
-    sections[#sections + 1] = {
-      charKey = charKey,
-      items = charItems,
-    }
+    sections[#sections + 1] = { charKey = charKey, items = charItems }
   end
 
-  bankSnapshotFrame.title:SetText(string.format(L.BANK_ITEMS_FACTION, playerFaction))
-  local infoText = #charKeys > 0
-    and string.format(L.BANK_SUMMARY, #charKeys, totalItems)
-    or L.BANK_NOT_SCANNED
-  bankSnapshotFrame.info:SetText(infoText)
+  local titleFormat = showInventory and L.INVENTORY_ITEMS_FACTION or L.BANK_ITEMS_FACTION
+  local notScanned = showInventory and L.INVENTORY_NOT_SCANNED or L.BANK_NOT_SCANNED
+  bankSnapshotFrame.title:SetText(string.format(titleFormat, playerFaction))
+  bankSnapshotFrame.info:SetText(#charKeys > 0 and string.format(L.BANK_SUMMARY, #charKeys, totalItems) or notScanned)
+  bankSnapshotFrame.empty:SetText(notScanned)
 
   for _, header in ipairs(bankSnapshotHeaders) do
     header:Hide()
@@ -727,14 +771,14 @@ function Flow:RefreshBankSnapshot()
     bankSnapshotFrame.empty:Hide()
   end
 
-  local columns = 7
+  local columns = 10
   local yOffset = 4
   local buttonIndex = 0
   for sectionIndex, section in ipairs(sections) do
     local header = bankSnapshotHeaders[sectionIndex]
     if not header then
       header = bankSnapshotFrame.content:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-      header:SetWidth(274)
+      header:SetWidth(394)
       header:SetJustifyH("LEFT")
       bankSnapshotHeaders[sectionIndex] = header
     end
@@ -763,7 +807,7 @@ function Flow:RefreshBankSnapshot()
             NS.Tooltip:SetOwner(button, "ANCHOR_RIGHT")
             NS.Tooltip:SetHyperlink(button.itemLink)
             if button.ownerName and button.ownerName ~= "" then
-              NS.Tooltip:AddLine(string.format(L.BANK_CHAR_TIP, button.ownerName), 0.65, 0.72, 0.82)
+              NS.Tooltip:AddLine(string.format(button.ownerFormat, button.ownerName), 0.65, 0.72, 0.82)
             end
             NS.Tooltip:Show()
           end
@@ -772,7 +816,8 @@ function Flow:RefreshBankSnapshot()
         bankSnapshotItems[buttonIndex] = itemButton
       end
       itemButton.itemLink = item.link
-      itemButton.ownerName = item.charKey
+      itemButton.ownerName = section.charKey
+      itemButton.ownerFormat = TheFlowDB.bankShowInventory and L.INVENTORY_CHAR_TIP or L.BANK_CHAR_TIP
       itemButton.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
       itemButton.count:SetText((item.count or 1) > 1 and tostring(item.count) or "")
       local column = (itemPos - 1) % columns
@@ -786,13 +831,12 @@ function Flow:RefreshBankSnapshot()
     yOffset = yOffset + rows * 40 + 8
   end
   bankSnapshotFrame.content:SetHeight(math.max(40, yOffset + 4))
-  bankSnapshotFrame.scroll:SetVerticalScroll(0)
 end
 
 local function EnsureBankSnapshotFrame()
   if bankSnapshotFrame then return end
   local frame = CreateFrame("Frame", "TheFlowBankSnapshotFrame", UIParent, "BackdropTemplate")
-  frame:SetSize(330, 260)
+  frame:SetSize(442, 450)
   frame:SetPoint("CENTER")
   frame:SetFrameStrata("DIALOG")
   frame:SetFrameLevel(100)
@@ -820,14 +864,40 @@ local function EnsureBankSnapshotFrame()
   frame.info:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -4)
   frame.empty = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   frame.empty:SetPoint("CENTER", 0, -12)
-  frame.empty:SetText(L.BANK_NOT_SCANNED)
   frame.empty:Hide()
 
   frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-  frame.scroll:SetPoint("TOPLEFT", 8, -38)
+  frame.scroll:SetPoint("TOPLEFT", 8, -42)
   frame.scroll:SetPoint("BOTTOMRIGHT", -28, 8)
+
+  -- Same framed bag icon as the panel's button; amber while inventories are shown
+  local invToggle = NS.CreateHeaderIconButton(frame, 28, "Interface\\Icons\\INV_Misc_Bag_10")
+  invToggle:SetPoint("TOPRIGHT", -34, -6)
+  local function updateToggle()
+    if TheFlowDB.bankShowInventory then
+      invToggle:SetBackdropColor(0.40, 0.32, 0.08, 0.95)
+    else
+      invToggle:SetBackdropColor(0.12, 0.14, 0.19, 0.90)
+    end
+  end
+  local function showTooltip(button)
+    NS.Tooltip:SetOwner(button, "ANCHOR_TOP")
+    NS.Tooltip:SetText(TheFlowDB.bankShowInventory and L.BANK_HIDE_INVENTORY or L.BANK_SHOW_INVENTORY)
+    NS.Tooltip:Show()
+  end
+  invToggle:SetScript("OnClick", function(button)
+    TheFlowDB.bankShowInventory = not TheFlowDB.bankShowInventory
+    updateToggle()
+    showTooltip(button)
+    Flow:RefreshBankSnapshot()
+    frame.scroll:SetVerticalScroll(0)
+  end)
+  invToggle:SetScript("OnEnter", showTooltip)
+  invToggle:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
+  updateToggle()
+
   local content = CreateFrame("Frame", nil, frame.scroll)
-  content:SetSize(286, 40)
+  content:SetSize(406, 40)
   frame.scroll:SetScrollChild(content)
   frame.content = content
   bankSnapshotFrame = frame
@@ -841,6 +911,7 @@ function Flow:ToggleBankSnapshot()
     bankSnapshotFrame:Hide()
   else
     self:RefreshBankSnapshot()
+    bankSnapshotFrame.scroll:SetVerticalScroll(0)
     bankSnapshotFrame:Show()
   end
 end
@@ -1153,7 +1224,7 @@ if type(_G.MapUtil) == "table" and type(_G.MapUtil.MapShouldShowWorldQuestFilter
 end
 
 -- ============================================================================
--- "Quest item" line in item tooltips
+-- Item tooltips: "Quest item" line and other characters' holdings
 -- ============================================================================
 
 local questItemLoader = CreateFrame("Frame")
@@ -1164,7 +1235,50 @@ questItemLoader:SetScript("OnEvent", function(self)
   C_Timer.After(10, function() DB:StartQuestItemIndex() end)
 end)
 
-local function AddQuestItemLine(tooltip, data)
+local function IsQuestItemToLabel(itemID)
+  -- Retry here in case the database wasn't ready at login
+  DB:StartQuestItemIndex()
+  if not DB:IsQuestItem(itemID) then return false end
+
+  -- The game already says "Quest Item" on items of the quest class (12)
+  local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  return not (getInfo and select(6, getInfo(itemID)) == 12)
+end
+
+-- Other characters of this faction holding the item: { { charKey, count }, ... }
+local function CountOnOtherCharacters(snapshots, itemID)
+  local list = {}
+  if type(snapshots) ~= "table" then return list end
+  local currentCharKey = GetCurrentCharacterKey()
+  local faction = GetCurrentCharacterFaction()
+  local needle = "item:" .. itemID .. "%f[%D]"
+  for charKey, snapshot in pairs(snapshots) do
+    if charKey ~= currentCharKey and type(snapshot) == "table" and snapshot.faction == faction then
+      local total = 0
+      for _, item in ipairs(snapshot.items or {}) do
+        if item.link and item.link:find(needle) then
+          total = total + (item.count or 1)
+        end
+      end
+      if total > 0 then
+        list[#list + 1] = { charKey = charKey, count = total }
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.charKey < b.charKey end)
+  return list
+end
+
+local function AddHoldingLines(tooltip, title, list)
+  if #list == 0 then return false end
+  tooltip:AddLine(title, 0.38, 0.65, 0.98)
+  for _, entry in ipairs(list) do
+    tooltip:AddLine(string.format("  %s (%d)", entry.charKey, entry.count), 0.9, 0.9, 0.9)
+  end
+  return true
+end
+
+local function BuildItemLines(tooltip, data)
   if not tooltip or tooltip:IsForbidden() then return end
 
   local itemID = type(data) == "table" and data.id or nil
@@ -1172,22 +1286,34 @@ local function AddQuestItemLine(tooltip, data)
     local _, link = tooltip:GetItem()
     itemID = link and tonumber(link:match("item:(%d+)"))
   end
-  if not itemID or (issecretvalue and issecretvalue(itemID)) then return end
+  if not itemID or (issecretvalue and issecretvalue(itemID)) or not TheFlowDB then return end
 
-  -- Retry here in case the database wasn't ready at login
-  DB:StartQuestItemIndex()
-  if not DB:IsQuestItem(itemID) then return end
+  local changed = false
+  if IsQuestItemToLabel(itemID) then
+    tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
+    changed = true
+  end
+  if AddHoldingLines(tooltip, L.ALT_BANKS, CountOnOtherCharacters(TheFlowDB.bankSnapshots, itemID)) then
+    changed = true
+  end
+  if AddHoldingLines(tooltip, L.ALT_INVENTORIES, CountOnOtherCharacters(TheFlowDB.inventorySnapshots, itemID)) then
+    changed = true
+  end
+  if changed then tooltip:Show() end
+end
 
-  -- The game already says "Quest Item" on items of the quest class (12)
-  local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-  if getInfo and select(6, getInfo(itemID)) == 12 then return end
-
-  tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
-  tooltip:Show()
+local tooltipErrorShown = false
+local function AddItemLines(tooltip, data)
+  local ok, err = pcall(BuildItemLines, tooltip, data)
+  if not ok and not tooltipErrorShown then
+    tooltipErrorShown = true
+    print("|cffff4444[The Flow Error]|r " .. tostring(err))
+  end
 end
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
-  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, AddQuestItemLine)
+  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, AddItemLines)
 elseif GameTooltip and GameTooltip.HookScript then
-  GameTooltip:HookScript("OnTooltipSetItem", function(tooltip) AddQuestItemLine(tooltip) end)
+  GameTooltip:HookScript("OnTooltipSetItem", function(tooltip) AddItemLines(tooltip) end)
+  NS.Tooltip:HookScript("OnTooltipSetItem", function(tooltip) AddItemLines(tooltip) end)
 end
