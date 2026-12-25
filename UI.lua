@@ -1226,21 +1226,109 @@ function Flow:ClearMapHighlight()
   prevSuperTrackedQuestID = nil
 end
 
+-- Maps without art layers make Blizzard's map canvas throw when opened.
+local function CanShowMap(uiMapID)
+  if type(uiMapID) ~= "number" or uiMapID <= 0 then return false end
+  if not (C_Map and C_Map.GetMapArtLayers) then return true end
+  local ok, layers = pcall(C_Map.GetMapArtLayers, uiMapID)
+  return ok and type(layers) == "table" and next(layers) ~= nil
+end
+NS.CanShowMap = CanShowMap
+
+-- Instances have no world map of their own: dungeon area -> zone of its entrance.
+local DUNGEON_ENTRANCE_ZONES = {
+  [209] = 130, [491] = 17, [717] = 1519, [718] = 17, [719] = 331, [721] = 1,
+  [722] = 17, [796] = 85, [1176] = 440, [1337] = 3, [1477] = 8, [1581] = 40,
+  [1583] = 46, [1584] = 51, [2017] = 139, [2057] = 28, [2100] = 405,
+  [2437] = 1637, [2557] = 357,
+  [16544] = 36, [16550] = 33, [16554] = 16, [16611] = 1497, [16620] = 15,
+  [16667] = 490, [16732] = 11, [16871] = 616, [16919] = 1537,
+}
+
+-- World map for a spawn zone key (area or map number). Instances give the zone of their entrance.
+local function MapForZoneKey(zoneKey)
+  local entrance = DUNGEON_ENTRANCE_ZONES[zoneKey]
+  local id = DB:GetClassicUiMapID(entrance or zoneKey) or zoneKey
+  return CanShowMap(id) and id or nil
+end
+
+local function AddSpawnMaps(maps, spawns)
+  for zoneKey, coords in pairs(type(spawns) == "table" and spawns or {}) do
+    zoneKey = tonumber(zoneKey)
+    local located = DUNGEON_ENTRANCE_ZONES[zoneKey] ~= nil
+    for _, point in ipairs(type(coords) == "table" and coords or {}) do
+      if type(point) == "table" and (tonumber(point[1]) or 0) > 0 then located = true break end
+    end
+    local id = zoneKey and located and MapForZoneKey(zoneKey)
+    if id then maps[id] = true end
+  end
+end
+
+local function AddItemMaps(maps, itemID)
+  if type(itemID) ~= "number" then return end
+  for _, entry in ipairs(DB:GetItemDropNpcs(itemID) or {}) do
+    AddSpawnMaps(maps, DB:GetNpcSpawns(type(entry) == "table" and entry[1] or entry))
+  end
+  for _, entry in ipairs(DB:GetItemObjectDrops(itemID) or {}) do
+    AddSpawnMaps(maps, DB:GetObjectSpawns(type(entry) == "table" and entry[1] or entry))
+  end
+end
+
+-- Maps where the next step of the quest happens: giver, objectives or turn-in.
+local function GetQuestStepMaps(card)
+  local maps = {}
+  local quest = card.questID and DB:GetQuest(card.questID)
+  if not quest then return maps end
+  if card.status == "InProgress" or card.status == "Failed" then
+    local obj = type(quest.objectives) == "table" and quest.objectives or {}
+    for _, e in ipairs(obj[1] or {}) do
+      if type(e) == "table" then AddSpawnMaps(maps, DB:GetNpcSpawns(e[1])) end
+    end
+    for _, e in ipairs(obj[2] or {}) do
+      if type(e) == "table" then AddSpawnMaps(maps, DB:GetObjectSpawns(e[1])) end
+    end
+    for _, e in ipairs(obj[3] or {}) do
+      if type(e) == "table" then AddItemMaps(maps, e[1]) end
+    end
+    local trigger = type(quest.triggerEnd) == "table" and quest.triggerEnd[2]
+    AddSpawnMaps(maps, trigger)
+  else
+    local by = (card.status == "TurnIn") and quest.finishedBy or quest.startedBy
+    by = type(by) == "table" and by or {}
+    for _, npcID in ipairs(by[1] or {}) do AddSpawnMaps(maps, DB:GetNpcSpawns(npcID)) end
+    for _, objID in ipairs(by[2] or {}) do AddSpawnMaps(maps, DB:GetObjectSpawns(objID)) end
+    for _, itemID in ipairs(by[3] or {}) do AddItemMaps(maps, itemID) end
+  end
+  return maps
+end
+
+local function ResolveShowableMap(q)
+  if not q then return nil end
+  -- The zone data can give an area number (Undercity 1497) where the map number
+  -- (1458) is needed.
+  local viewed = CanShowMap(q.uiMapID) and q.uiMapID or MapForZoneKey(q.areaID) or MapForZoneKey(q.uiMapID)
+  local maps = GetQuestStepMaps(q)
+  if viewed and maps[viewed] then return viewed end
+  local best
+  for id in pairs(maps) do
+    if not best or id < best then best = id end
+  end
+  return best or viewed
+end
+
 function Flow:HighlightQuestOnMap(q, forceOpenMap)
   if forceOpenMap then
-    if C_Map and C_Map.OpenWorldMap and q and q.uiMapID then
-      pcall(C_Map.OpenWorldMap, q.uiMapID)
+    local mapID = ResolveShowableMap(q)
+    if C_Map and C_Map.OpenWorldMap and mapID then
+      pcall(C_Map.OpenWorldMap, mapID)
     else
       if ToggleWorldMap and not SafeIsShown(WorldMapFrame) then
         pcall(ToggleWorldMap)
       elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
         pcall(WorldMapFrame.Show, WorldMapFrame)
       end
-      if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and q and type(q.uiMapID) == "number" then
-        local mapInfo = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(q.uiMapID)
-        if mapInfo then
-          pcall(WorldMapFrame.SetMapID, WorldMapFrame, q.uiMapID)
-        end
+      if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and mapID then
+        pcall(WorldMapFrame.SetMapID, WorldMapFrame, mapID)
       end
     end
     self:ApplyBlizzardAreaHighlightSetting()

@@ -224,6 +224,10 @@ function DB:GetUiMapID(areaID)
   return AREA_TO_UIMAP_FALLBACK[areaID]
 end
 
+function DB:GetClassicUiMapID(areaID)
+  return areaID and AREA_TO_UIMAP_FALLBACK[areaID]
+end
+
 function DB:ResolveZoneHierarchy(rawUiMapID)
   if not rawUiMapID then
     local fallbackName = GetRealZoneText() or "Current Zone"
@@ -327,6 +331,18 @@ local FALLBACK_DUNGEON_NAMES = {
   [2100] = "Maraudon",
   [2437] = "Ragefire Chasm",
   [2557] = "Dire Maul",
+  -- New WoW Forever instances
+  [16544] = "City of Dalaran",
+  [16550] = "The Drowned City",
+  [16554] = "Blackmaw Hold",
+  [16597] = "Hyjal Summit",
+  [16611] = "Ruins of Lordaeron",
+  [16620] = "Alcaz Prison",
+  [16667] = "The Shaper's Terrace",
+  [16732] = "Excavation Site: Wetlands",
+  [16842] = "Krol'dok Stronghold",
+  [16871] = "The Barrow Deeps",
+  [16919] = "The Hall of Thanes",
 }
 
 function DB:IsDungeonArea(areaID)

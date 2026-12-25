@@ -167,9 +167,23 @@ local function IsQuestPvP(q)
   return false
 end
 
+-- Event quests filed under an ordinary zone (Darkmoon Faire, fishing tournament). Listed
+-- here so they are recognised when ForeverDB is disabled for the character.
+local EVENT_QUEST_IDS = {
+  [7905] = true, [7926] = true, [8193] = true, [8194] = true, [8221] = true,
+  [8224] = true, [8225] = true, [8228] = true, [8229] = true,
+}
+
 local function IsQuestSeasonal(q)
+  if EVENT_QUEST_IDS[q.id] then return true end
   if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0 then return true end
   if type(q.zoneOrSort) == "number" and (q.zoneOrSort == -22 or q.zoneOrSort <= -364) then return true end
+  -- ForeverDB, when enabled, marks further "event only" quests.
+  local fdb = DB:EnsureForeverDB()
+  if fdb and fdb.QuestFlags and q.id then
+    local ok, flags = pcall(fdb.QuestFlags, q.id)
+    if ok and type(flags) == "table" and flags.eventOnly then return true end
+  end
   return false
 end
 
@@ -1595,6 +1609,12 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
         if relevantHere then
           RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord)
         end
+      elseif TheFlowDB.viewMode == "dungeon" and q.zoneOrSort == targetAreaID
+        and not (q.nextQuestInChain and (IsQuestCompleted(q.nextQuestInChain) or IsQuestActive(q.nextQuestInChain))) then
+        -- A locked quest of this dungeon: list it so its chain (taken outside) is offered.
+        local _, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord = AnalyzeQuestForTargetZone(q, "Available")
+        RegisterQuestEntry(q, status, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord)
+        eligibleByID[q.id].isChainPreview = true
       end
     end
   end

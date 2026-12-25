@@ -96,7 +96,7 @@ function Flow:FocusEliteMobOnMap(npcID)
   elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
     pcall(WorldMapFrame.Show, WorldMapFrame)
   end
-  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and type(targetMapID) == "number" then
+  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.SetMapID and NS.CanShowMap(targetMapID) then
     local mapInfo = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(targetMapID)
     if mapInfo then
       pcall(WorldMapFrame.SetMapID, WorldMapFrame, targetMapID)
@@ -397,7 +397,7 @@ local function InitSettings()
   Flow.settingsInitialized = true
 
   local opts = CreateFrame("Frame", "TheFlowSettingsFrame", UIParent, "BackdropTemplate")
-  opts:SetSize(270, 570)
+  opts:SetSize(270, 542)
   opts:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
   opts:SetFrameStrata("FULLSCREEN_DIALOG")
   opts:SetClampedToScreen(true)
@@ -484,20 +484,6 @@ local function InitSettings()
     Flow:StartInitialLoadSpin()
   end)
   Flow.refreshBtn = refreshBtn
-
-  local layerBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
-  layerBtn:SetSize(220, 22)
-  layerBtn:SetPoint("TOPLEFT", 12, -518)
-  layerBtn:SetText(L.REFRESH_LAYER_BTN)
-  layerBtn:SetScript("OnClick", function()
-    Flow:ClearZoneCache()
-    if Flow.UpdateEliteMobMarkers then
-      Flow:UpdateEliteMobMarkers()
-    end
-    Flow:Refresh(false)
-    print(L.REFRESH_LAYER_MSG)
-  end)
-  Flow.layerBtn = layerBtn
 end
 
 function Flow:ToggleSettings()
@@ -817,6 +803,8 @@ function Flow:RefreshBankSnapshot()
       end
       itemButton.itemLink = item.link
       itemButton.ownerName = section.charKey
+      itemButton.theFlowPlace = section.charKey == currentCharKey
+        and (TheFlowDB.bankShowInventory and "bags" or "bank") or nil
       itemButton.ownerFormat = TheFlowDB.bankShowInventory and L.INVENTORY_CHAR_TIP or L.BANK_CHAR_TIP
       itemButton.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
       itemButton.count:SetText((item.count or 1) > 1 and tostring(item.count) or "")
@@ -1007,6 +995,37 @@ Flow:RegisterEvent("UNIT_HEALTH")
 Flow:RegisterEvent("PLAYER_REGEN_ENABLED")
 Flow:RegisterEvent("LOOT_READY")
 Flow:RegisterEvent("LOOT_OPENED")
+-- Instance map ID (GetInstanceInfo) -> dungeon area ID used by the quest data
+local INSTANCE_DUNGEON_AREAS = {
+  [33] = 209, [34] = 717, [36] = 1581, [43] = 718, [47] = 491, [48] = 719,
+  [70] = 1337, [90] = 721, [109] = 1477, [129] = 722, [189] = 796, [209] = 1176,
+  [229] = 1583, [230] = 1584, [289] = 2057, [329] = 2017, [349] = 2100,
+  [389] = 2437, [429] = 2557,
+  [2959] = 16544, [2970] = 16550, [2974] = 16554, [2981] = 16597, [2994] = 16620,
+  [2998] = 16732, [2999] = 16611, [3001] = 16667, [3039] = 16842, [3052] = 16871,
+  [3065] = 16919,
+}
+
+-- Entering a dungeon switches to dungeon mode with that dungeon selected. Done once
+-- per visit, so the mode can still be changed by hand; leaving restores zone mode.
+local function SyncDungeonMode()
+  if not GetInstanceInfo then return end
+  local _, instanceType, _, _, _, _, _, instanceID = GetInstanceInfo()
+  local areaID = (instanceType == "party" or instanceType == "raid") and INSTANCE_DUNGEON_AREAS[instanceID]
+  local key = GetCurrentCharacterKey()
+  TheFlowDB.autoDungeonByChar = TheFlowDB.autoDungeonByChar or {}
+  if areaID then
+    if TheFlowDB.autoDungeonByChar[key] ~= areaID then
+      TheFlowDB.autoDungeonByChar[key] = areaID
+      TheFlowDB.viewMode = "dungeon"
+      Flow:SetSelectedDungeonAreaID(areaID)
+    end
+  elseif TheFlowDB.autoDungeonByChar[key] then
+    TheFlowDB.autoDungeonByChar[key] = nil
+    TheFlowDB.viewMode = "zone"
+  end
+end
+
 local function SellAllJunkItems()
   if not TheFlowDB or TheFlowDB.autoSellJunk == false then return end
   local soldCount = 0
@@ -1074,6 +1093,7 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
     self:CheckEliteMobLootSources()
   elseif event == "PLAYER_ENTERING_WORLD" then
     self:InitDB()
+    SyncDungeonMode()
     if not characterLayoutInitialized then
       characterLayoutInitialized = true
       TheFlowDB.selectedZoneAreaID = 0
@@ -1117,6 +1137,7 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
       ScheduleBankSnapshotCapture()
     end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
+    if TheFlowDB and event == "ZONE_CHANGED_NEW_AREA" then SyncDungeonMode() end
     if TheFlowDB and TheFlowDB.viewMode ~= "dungeon" then
       TheFlowDB.selectedZoneAreaID = 0
     end
@@ -1278,6 +1299,56 @@ local function AddHoldingLines(tooltip, title, list)
   return true
 end
 
+-- Where the hovered item of this character lies: "bags", "bank" or nil (elsewhere / unknown)
+local function GetHoveredItemPlace(tooltip)
+  local owner = tooltip.GetOwner and tooltip:GetOwner()
+  if type(owner) ~= "table" or (owner.IsForbidden and owner:IsForbidden()) then return nil end
+  if owner.theFlowPlace then return owner.theFlowPlace end
+
+  -- Bagnon and Blizzard buttons report their bag; older Blizzard ones keep it on the parent
+  local bag
+  local getBag = owner.GetBagID or owner.GetBag
+  if type(getBag) == "function" then
+    local ok, id = pcall(getBag, owner)
+    if ok then bag = id end
+  end
+  if type(bag) ~= "number" then
+    local parent = owner.GetParent and owner:GetParent()
+    local name = parent and parent.GetName and parent:GetName()
+    if not name then return nil end
+    if name:match("^ContainerFrame%d") then
+      bag = parent:GetID()
+    elseif name:match("^Bank") then
+      return "bank"
+    else
+      return nil
+    end
+  end
+  if IsBankStorageBag(bag) then return "bank" end
+  if bag >= 0 and bag <= (NUM_BAG_SLOTS or 4) then return "bags" end
+  if Enum and Enum.BagIndex and bag == Enum.BagIndex.ReagentBag then return "bags" end
+  return nil
+end
+
+-- This character's own stock in the other place (both when the hovered place is unknown)
+local function AddOwnHoldingLines(tooltip, itemID)
+  local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
+  if not getCount then return false end
+  local inBags = getCount(itemID) or 0
+  local inBank = (getCount(itemID, true) or 0) - inBags
+  local place = GetHoveredItemPlace(tooltip)
+  local added = false
+  if place ~= "bags" and inBags > 0 then
+    tooltip:AddLine(string.format(L.OWN_IN_BAGS, inBags), 0.38, 0.65, 0.98)
+    added = true
+  end
+  if place ~= "bank" and inBank > 0 then
+    tooltip:AddLine(string.format(L.OWN_IN_BANK, inBank), 0.38, 0.65, 0.98)
+    added = true
+  end
+  return added
+end
+
 local function BuildItemLines(tooltip, data)
   if not tooltip or tooltip:IsForbidden() then return end
 
@@ -1291,6 +1362,9 @@ local function BuildItemLines(tooltip, data)
   local changed = false
   if IsQuestItemToLabel(itemID) then
     tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
+    changed = true
+  end
+  if AddOwnHoldingLines(tooltip, itemID) then
     changed = true
   end
   if AddHoldingLines(tooltip, L.ALT_BANKS, CountOnOtherCharacters(TheFlowDB.bankSnapshots, itemID)) then
