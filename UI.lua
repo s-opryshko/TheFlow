@@ -26,10 +26,22 @@ local MAX_FONT_SIZE = 20
 local HEADER_BTN_SIZE = 28
 local QUEST_ACTION_WIDTH = HEADER_BTN_SIZE + 4
 local CARD_WIDTH = 442
-local SCROLLBAR_RESERVE = 24
-local WINDOW_WIDTH = CARD_WIDTH + 22 + SCROLLBAR_RESERVE
+local SCROLLBAR_RESERVE = 21
+local WINDOW_PAD = 8 -- same margin on all four sides of the window
+local CONTENT_TOP = WINDOW_PAD + HEADER_BTN_SIZE + 4
+local COLLAPSED_HEIGHT = WINDOW_PAD * 2 + HEADER_BTN_SIZE
+local WINDOW_WIDTH = CARD_WIDTH + WINDOW_PAD * 2 + SCROLLBAR_RESERVE
 local CARD_CONTENT_LEFT = 8
 local TOOLTIP_GAP = 6
+-- Card layout: rows (and their hover highlight) fill the card inside its border.
+local CARD_INSET = 3      -- border of the card backdrop
+local ROW_PAD = 4         -- least space above and below a row's text
+local ROW_ICON_X = 5      -- column reserved for the ! / ? icon
+local ROW_TEXT_X = 23     -- quest text starts here with or without an icon
+local ICON_MARGIN = 1     -- above, right of and below the quest item icon
+-- Frame spacing between cards. The window border is drawn inward, so this is smaller
+-- than the window margin to look the same as the gap at the sides.
+local CARD_GAP = 4
 local function GetCurrentCardWidth()
   return Flow.contentFrame and Flow.contentFrame:GetWidth() or CARD_WIDTH
 end
@@ -529,22 +541,46 @@ local function FormatNpcLevelText(info, rank)
   return "?"
 end
 
+-- Bumped after creature data has been requested, so that portraits are loaded again.
+NS.portraitGeneration = 0
+
+local function FramePortrait(model)
+  model:SetPortraitZoom(1)
+  model:SetPosition(0, 0, 0)
+  model:SetFacing(0)
+  if model.SetPaused then
+    model:SetPaused(true)
+  end
+  if model.FreezeAnimation then
+    model:FreezeAnimation(0, 0, 0)
+  end
+end
+
 local function ApplyStaticMobPortrait(model, npcID)
   if not model or not npcID then return end
-  if model._theFlowNpcID == npcID then return end
+  if model._theFlowNpcID == npcID and model._theFlowLoaded
+    and model._theFlowGeneration == NS.portraitGeneration then
+    return
+  end
+  if not model._theFlowHooked then
+    model._theFlowHooked = true
+    -- The model arrives later, which resets the camera; hidden frames lose it.
+    model:HookScript("OnModelLoaded", function(self)
+      self._theFlowLoaded = true
+      pcall(FramePortrait, self)
+    end)
+    model:HookScript("OnHide", function(self)
+      self._theFlowLoaded = false
+    end)
+  end
   model._theFlowNpcID = npcID
+  model._theFlowGeneration = NS.portraitGeneration
+  model._theFlowLoaded = false
   pcall(function()
+    -- Clearing first: an unknown creature must not keep the previous mob's model.
     model:ClearModel()
     model:SetCreature(npcID)
-    model:SetPortraitZoom(1)
-    model:SetPosition(0, 0, 0)
-    model:SetFacing(0)
-    if model.SetPaused then
-      model:SetPaused(true)
-    end
-    if model.FreezeAnimation then
-      model:FreezeAnimation(0, 0, 0)
-    end
+    FramePortrait(model)
   end)
 end
 
@@ -804,6 +840,220 @@ local function ShowEliteMobPinTooltip(marker)
   end
 end
 
+-- Soft-edged area around map points (percent coordinates). colorFor(locked) -> r, g, b, a
+local function DrawAreaHighlight(overlay, pool, canvas, cw, ch, points, colorFor)
+    -- finer grid + soft (feathered) rim so the edges of the area are smooth instead of blocky
+    local GRID_COLS = 200
+    local GRID_ROWS = 134
+    local RADIUS_X = 3.2
+    local RADIUS_Y = 4.6
+    local INNER = 0.78  -- fully opaque up to this fraction of the radius
+    local OUTER = 1.12  -- fades to transparent at this fraction
+    local filledCells = {}
+
+    for _, pt in ipairs(points) do
+      local cMin = math.max(1, math.floor(((pt.x - RADIUS_X * OUTER) / 100) * GRID_COLS))
+      local cMax = math.min(GRID_COLS, math.ceil(((pt.x + RADIUS_X * OUTER) / 100) * GRID_COLS))
+      local rMin = math.max(1, math.floor(((pt.y - RADIUS_Y * OUTER) / 100) * GRID_ROWS))
+      local rMax = math.min(GRID_ROWS, math.ceil(((pt.y + RADIUS_Y * OUTER) / 100) * GRID_ROWS))
+      for gy = rMin, rMax do
+        local cyPct = ((gy - 0.5) / GRID_ROWS) * 100
+        local dyNorm = (cyPct - pt.y) / RADIUS_Y
+        for gx = cMin, cMax do
+          local cxPct = ((gx - 0.5) / GRID_COLS) * 100
+          local dxNorm = (cxPct - pt.x) / RADIUS_X
+          local d = math.sqrt(dxNorm * dxNorm + dyNorm * dyNorm)
+          if d < OUTER then
+            local t = (d - INNER) / (OUTER - INNER)
+            if t < 0 then t = 0 end
+            local f = 1 - t * t * (3 - 2 * t) -- smoothstep falloff
+            if f > 0.03 then
+              local key = gy * 1000 + gx
+              local existing = filledCells[key]
+              if existing then
+                if f > existing.f then existing.f = f end -- overlapping points merge without darker seams
+                if not pt.locked then existing.locked = false end
+              else
+                filledCells[key] = { gx = gx, gy = gy, f = f, locked = pt.locked and true or false }
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local cellIdx = 0
+    for _, cell in pairs(filledCells) do
+      cellIdx = cellIdx + 1
+      local tex = pool[cellIdx]
+      if not tex then
+        tex = overlay:CreateTexture(nil, "ARTWORK")
+        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
+        if tex.SetSnapToPixelGrid then
+          tex:SetSnapToPixelGrid(true)
+          tex:SetTexelSnappingBias(0)
+        end
+        pool[cellIdx] = tex
+      end
+      local xLeft = math.floor(((cell.gx - 1) / GRID_COLS) * cw + 0.5)
+      local xRight = math.floor((cell.gx / GRID_COLS) * cw + 0.5)
+      local yTop = math.floor(((cell.gy - 1) / GRID_ROWS) * ch + 0.5)
+      local yBottom = math.floor((cell.gy / GRID_ROWS) * ch + 0.5)
+
+      tex:SetParent(overlay)
+      tex:ClearAllPoints()
+      tex:SetPoint("TOPLEFT", canvas, "TOPLEFT", xLeft, -yTop)
+      tex:SetPoint("BOTTOMRIGHT", canvas, "TOPLEFT", xRight, -yBottom)
+      local cr, cg, cb, ca = colorFor(cell.locked)
+      tex:SetVertexColor(cr, cg, cb, ca * cell.f)
+      tex:Show()
+    end
+    for i = cellIdx + 1, #pool do
+      pool[i]:Hide()
+    end
+end
+
+local AREA_RADIUS_X, AREA_RADIUS_Y = 3.2, 4.6 -- same radii as DrawAreaHighlight
+
+-- Spawn data never changes, so points and centers are worked out once per mob and map.
+local eliteAreaCache = {}
+
+-- All spawn and patrol points of a mob on the given map, in percent coordinates.
+local function GetEliteMobMapPoints(npcID, mapID, spawnsOnly)
+  local points, seen = {}, {}
+  if not mapID then return points end
+  local cacheKey = npcID .. ":" .. mapID .. (spawnsOnly and ":s" or "")
+  if eliteAreaCache[cacheKey] then return eliteAreaCache[cacheKey].points, eliteAreaCache[cacheKey] end
+
+  local function add(x, y)
+    local key = math.floor(x * 10 + 0.5) * 10000 + math.floor(y * 10 + 0.5)
+    if not seen[key] then
+      seen[key] = true
+      points[#points + 1] = { x = x, y = y }
+    end
+  end
+
+  local function read(coord)
+    if type(coord) ~= "table" then return nil end
+    local x, y = tonumber(coord[1]), tonumber(coord[2])
+    if not x or not y or x <= 0 or y <= 0 or x > 100 or y > 100 then return nil end
+    if x <= 1 and y <= 1 then
+      x, y = x * 100, y * 100
+    end
+    return x, y
+  end
+
+  local function onThisMap(zoneID)
+    local zone = tonumber(zoneID) or zoneID
+    if type(zone) == "number" and DB:IsDungeonArea(zone) then return false end
+    return zone == mapID or (type(zone) == "number" and DB:GetUiMapID(zone) == mapID)
+  end
+
+  for zoneID, coords in pairs(DB:GetNpcSpawns(npcID) or {}) do
+    if onThisMap(zoneID) and type(coords) == "table" then
+      for _, coord in ipairs(coords) do
+        local x, y = read(coord)
+        if x then add(x, y) end
+      end
+    end
+  end
+
+  for zoneID, paths in pairs((not spawnsOnly and DB:GetNpcWaypoints(npcID)) or {}) do
+    if onThisMap(zoneID) and type(paths) == "table" then
+      for _, path in ipairs(paths) do
+        local px, py
+        for _, coord in ipairs(type(path) == "table" and path or {}) do
+          local x, y = read(coord)
+          if x then
+            -- fill long straight legs so the highlighted route has no gaps
+            if px then
+              local steps = math.floor(math.max(math.abs(x - px), math.abs(y - py)) / 2)
+              for i = 1, steps do
+                add(px + (x - px) * i / (steps + 1), py + (y - py) * i / (steps + 1))
+              end
+            end
+            add(x, y)
+            px, py = x, y
+          end
+        end
+      end
+    end
+  end
+
+  local cached = { points = points }
+  eliteAreaCache[cacheKey] = cached
+  return points, cached
+end
+
+local function AreaDistance(a, x, y)
+  local dx, dy = (a.x - x) / AREA_RADIUS_X, (a.y - y) / AREA_RADIUS_Y
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Center of the mob's highlighted area. With several separate areas, the biggest one;
+-- if its middle falls outside it (ring or curved route), the closest spot inside.
+local function GetAreaCenter(points)
+  local visited, best = {}, nil
+  for start = 1, #points do
+    if not visited[start] then
+      visited[start] = true
+      local cluster = { points[start] }
+      local i = 1
+      while i <= #cluster do
+        local p = cluster[i]
+        for j = 1, #points do
+          if not visited[j] and AreaDistance(points[j], p.x, p.y) <= 2 then
+            visited[j] = true
+            cluster[#cluster + 1] = points[j]
+          end
+        end
+        i = i + 1
+      end
+      if not best or #cluster > #best then best = cluster end
+    end
+  end
+  if not best then return nil end
+
+  local sumX, sumY = 0, 0
+  for _, p in ipairs(best) do
+    sumX, sumY = sumX + p.x, sumY + p.y
+  end
+  local x, y = sumX / #best, sumY / #best
+
+  local nearest, distance
+  for _, p in ipairs(best) do
+    local d = AreaDistance(p, x, y)
+    if not distance or d < distance then nearest, distance = p, d end
+  end
+  if distance > 0.8 then
+    local t = 0.8 / distance
+    x, y = nearest.x + (x - nearest.x) * t, nearest.y + (y - nearest.y) * t
+  end
+  return x, y
+end
+
+-- Closest free position to (px, py) in canvas units, searching outwards in rings.
+local function FindFreeSpot(taken, px, py, width, height)
+  local GAP = 13 -- marker is 12
+  local function free(x, y)
+    if x < 0 or y < 0 or x > width or y > height then return false end
+    for _, t in ipairs(taken) do
+      if (t.x - x) ^ 2 + (t.y - y) ^ 2 < GAP * GAP then return false end
+    end
+    return true
+  end
+  if free(px, py) then return px, py end
+  for ring = 1, 12 do
+    local count = ring * 8
+    for i = 0, count - 1 do
+      local angle = i / count * 2 * math.pi
+      local x, y = px + math.cos(angle) * ring * GAP / 2, py + math.sin(angle) * ring * GAP / 2
+      if free(x, y) then return x, y end
+    end
+  end
+  return px, py
+end
+
 local eliteHoverDots = {}
 local eliteHoverLines = {}
 local eliteMapMarkerCount = 0
@@ -844,49 +1094,17 @@ function ShowEliteMobHoverSpawns(marker)
   end
   if not mapID then return end
 
-  local spawns = DB:GetNpcSpawns(marker.npcID)
-  if type(spawns) ~= "table" then return end
-
-  local points = {}
-  for zoneID, coords in pairs(spawns) do
-    local numericZoneID = tonumber(zoneID) or zoneID
-    if not (type(numericZoneID) == "number" and DB:IsDungeonArea(numericZoneID)) then
-      local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
-      if (numericZoneID == mapID or spawnMapID == mapID) and type(coords) == "table" then
-        for _, coord in ipairs(coords) do
-          if type(coord) == "table" then
-            local x, y = tonumber(coord[1]), tonumber(coord[2])
-            if x and y and x > 0 and y > 0 and x <= 100 and y <= 100 then
-              if x <= 1 and y <= 1 then
-                x, y = x * 100, y * 100
-              end
-              points[#points + 1] = { x = x, y = y }
-            end
-          end
-        end
-      end
-    end
-  end
-
-  if #points <= 1 then return end
+  local points = GetEliteMobMapPoints(marker.npcID, mapID, true)
 
   local isKilled = marker.isKilled
-  local dotR, dotG, dotB, dotA = 1, 0.35, 0.2, 0.85
-  local lineR, lineG, lineB, lineA = 1, 0.45, 0.2, 0.45
+  -- same opaque colors as the mob's main dot
+  local r, g, b = 1, 0, 0
   if isKilled then
-    dotR, dotG, dotB, dotA = 0.2, 0.85, 0.35, 0.85
-    lineR, lineG, lineB, lineA = 0.2, 0.85, 0.35, 0.45
+    r, g, b = 0.2, 0.85, 0.35
   end
 
-  local minX, minY, maxX, maxY
-  for i, pt in ipairs(points) do
-    local px = (pt.x / 100) * canvasWidth
-    local py = (pt.y / 100) * canvasHeight
-    if not minX or px < minX then minX = px end
-    if not maxX or px > maxX then maxX = px end
-    if not minY or py < minY then minY = py end
-    if not maxY or py > maxY then maxY = py end
-
+  -- a single spawn point is already under the mob's own dot
+  for i, pt in ipairs(#points > 1 and points or {}) do
     local dot = eliteHoverDots[i]
     if not dot then
       dot = eliteMapOverlay:CreateTexture(nil, "ARTWORK")
@@ -895,28 +1113,44 @@ function ShowEliteMobHoverSpawns(marker)
       eliteHoverDots[i] = dot
     end
     dot:ClearAllPoints()
-    dot:SetPoint("CENTER", canvas, "TOPLEFT", px, -py)
-    dot:SetVertexColor(dotR, dotG, dotB, dotA)
+    dot:SetPoint("CENTER", canvas, "TOPLEFT", (pt.x / 100) * canvasWidth, -(pt.y / 100) * canvasHeight)
+    dot:SetVertexColor(r, g, b, 1)
     dot:Show()
   end
 
+  -- lines only along known patrol routes
   if eliteMapOverlay.CreateLine then
-    for i = 1, #points - 1 do
-      local a, b = points[i], points[i + 1]
-      local line = eliteHoverLines[i]
-      if not line then
-        line = eliteMapOverlay:CreateLine(nil, "BACKGROUND")
-        line:SetThickness(1.5)
-        eliteHoverLines[i] = line
+    local used = 0
+    for zoneID, paths in pairs(DB:GetNpcWaypoints(marker.npcID) or {}) do
+      local zone = tonumber(zoneID) or zoneID
+      local onMap = zone == mapID
+        or (type(zone) == "number" and not DB:IsDungeonArea(zone) and DB:GetUiMapID(zone) == mapID)
+      for _, path in ipairs(onMap and type(paths) == "table" and paths or {}) do
+        local px, py
+        for _, coord in ipairs(type(path) == "table" and path or {}) do
+          local x = type(coord) == "table" and tonumber(coord[1])
+          local y = type(coord) == "table" and tonumber(coord[2])
+          if x and y and x > 0 and y > 0 and x <= 100 and y <= 100 then
+            x, y = (x / 100) * canvasWidth, (y / 100) * canvasHeight
+            if px then
+              used = used + 1
+              local line = eliteHoverLines[used]
+              if not line then
+                line = eliteMapOverlay:CreateLine(nil, "BACKGROUND")
+                line:SetThickness(3)
+                eliteHoverLines[used] = line
+              end
+              line:SetColorTexture(r, g, b, 1)
+              line:SetStartPoint("TOPLEFT", canvas, px, -py)
+              line:SetEndPoint("TOPLEFT", canvas, x, -y)
+              line:Show()
+            end
+            px, py = x, y
+          end
+        end
       end
-      line:SetColorTexture(lineR, lineG, lineB, lineA)
-      line:SetStartPoint("TOPLEFT", canvas, (a.x / 100) * canvasWidth, -(a.y / 100) * canvasHeight)
-      line:SetEndPoint("TOPLEFT", canvas, (b.x / 100) * canvasWidth, -(b.y / 100) * canvasHeight)
-      line:Show()
     end
   end
-
-  return minX, minY, maxX, maxY, canvas, canvasWidth, canvasHeight
 end
 
 local function HideEliteMobPinTooltip()
@@ -968,7 +1202,7 @@ function Flow:UpdateEliteMobMarkers()
   local showUnkilled = (TheFlowDB.showUnkilledEliteMobs ~= false)
   local focusedNpcID = self.focusedEliteMobNpcID
 
-  local markerIndex = 0
+  local entries = {}
   for npcID, record in pairs(TheFlowDB.eliteMobCatalog or {}) do
     if type(npcID) == "number" and type(record) == "table" then
       local isFocused = (focusedNpcID ~= nil and npcID == focusedNpcID)
@@ -984,60 +1218,70 @@ function Flow:UpdateEliteMobMarkers()
         local isKilled = (record.killed == true)
         local passesFilter = isFocused or (isKilled and showKilled) or ((not isKilled) and showUnkilled)
         if IsDragonRank(rank) and IsNpcHostileToPlayer(npcID) and passesFilter then
-          local spawns = DB:GetNpcSpawns(npcID)
-          if type(spawns) == "table" then
-            local drawn = false
-            for zoneID, coords in pairs(spawns) do
-              if drawn and not isFocused then break end
-              local numericZoneID = tonumber(zoneID) or zoneID
-              local spawnMapID = (type(numericZoneID) == "number" and DB:GetUiMapID(numericZoneID)) or numericZoneID
-              if mapID and (numericZoneID == mapID or spawnMapID == mapID) and type(coords) == "table" then
-                for _, coord in ipairs(coords) do
-                  if type(coord) == "table" and tonumber(coord[1]) and tonumber(coord[2]) then
-                    local x, y = tonumber(coord[1]), tonumber(coord[2])
-                    if x <= 1 and y <= 1 then
-                      x, y = x * 100, y * 100
-                    end
-                    markerIndex = markerIndex + 1
-                    local marker = eliteMapMarkers[markerIndex]
-                    if not marker then
-                      marker = CreateFrame("Button", nil, eliteMapOverlay)
-                      marker:SetSize(12, 12)
-                      marker:EnableMouse(true)
-                      local tex = marker:CreateTexture(nil, "OVERLAY")
-                      tex:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
-                      tex:SetAllPoints(marker)
-                      marker.tex = tex
-                      marker:SetScript("OnEnter", ShowEliteMobPinTooltip)
-                      marker:SetScript("OnLeave", HideEliteMobPinTooltip)
-                      eliteMapMarkers[markerIndex] = marker
-                    end
-                    marker.npcID = npcID
-                    marker.mobName = record.name or DB:GetNpcName(npcID)
-                    marker.mobRank = rank
-                    marker.isKilled = isKilled
-                    marker.coordX = x
-                    marker.coordY = y
-                    marker:ClearAllPoints()
-                    marker:SetPoint("CENTER", canvas, "TOPLEFT", (x / 100) * canvasWidth, -(y / 100) * canvasHeight)
-                    if isKilled then
-                      marker.tex:SetVertexColor(0.2, 0.85, 0.35, 1)
-                    else
-                      marker.tex:SetVertexColor(1, 0, 0, 1)
-                    end
-                    marker:Show()
-                    drawn = true
-                    if not isFocused then
-                      break
-                    end
-                  end
-                end
-              end
+          local points, cached = GetEliteMobMapPoints(npcID, mapID)
+          local x, y
+          if #points == 1 then
+            x, y = points[1].x, points[1].y
+          elseif #points > 1 then
+            if not cached.x then
+              cached.x, cached.y = GetAreaCenter(points)
             end
+            x, y = cached.x, cached.y
+          end
+          if x then
+            entries[#entries + 1] = {
+              npcID = npcID, record = record, rank = rank, killed = isKilled,
+              x = x, y = y, single = (#points == 1),
+            }
           end
         end
       end
     end
+  end
+
+  -- Single-spawn dots keep their exact position; center dots move aside to avoid overlap.
+  table.sort(entries, function(a, b)
+    if a.single ~= b.single then return a.single end
+    return a.npcID < b.npcID
+  end)
+
+  local markerIndex = 0
+  local taken = {}
+  for _, entry in ipairs(entries) do
+    local px, py = (entry.x / 100) * canvasWidth, (entry.y / 100) * canvasHeight
+    if not entry.single then
+      px, py = FindFreeSpot(taken, px, py, canvasWidth, canvasHeight)
+    end
+    taken[#taken + 1] = { x = px, y = py }
+
+    markerIndex = markerIndex + 1
+    local marker = eliteMapMarkers[markerIndex]
+    if not marker then
+      marker = CreateFrame("Button", nil, eliteMapOverlay)
+      marker:SetSize(12, 12)
+      marker:EnableMouse(true)
+      local tex = marker:CreateTexture(nil, "OVERLAY")
+      tex:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+      tex:SetAllPoints(marker)
+      marker.tex = tex
+      marker:SetScript("OnEnter", ShowEliteMobPinTooltip)
+      marker:SetScript("OnLeave", HideEliteMobPinTooltip)
+      eliteMapMarkers[markerIndex] = marker
+    end
+    marker.npcID = entry.npcID
+    marker.mobName = entry.record.name or DB:GetNpcName(entry.npcID)
+    marker.mobRank = entry.rank
+    marker.isKilled = entry.killed
+    marker.coordX = entry.x
+    marker.coordY = entry.y
+    marker:ClearAllPoints()
+    marker:SetPoint("CENTER", canvas, "TOPLEFT", px, -py)
+    if entry.killed then
+      marker.tex:SetVertexColor(0.2, 0.85, 0.35, 1)
+    else
+      marker.tex:SetVertexColor(1, 0, 0, 1)
+    end
+    marker:Show()
   end
   eliteMapMarkerCount = markerIndex
   for i = markerIndex + 1, #eliteMapMarkers do
@@ -1160,6 +1404,8 @@ local function EnsureMapHooks()
       Flow.focusedEliteMobNpcID = nil
       Flow.focusedEliteMobMapID = nil
       HideEliteMobPinTooltip()
+      Flow.giverQuest = nil
+      Flow:UpdateGiverHighlight()
     end)
     if WorldMapFrame.SetMapID then
       hooksecurefunc(WorldMapFrame, "SetMapID", function(_, newMapID)
@@ -1169,6 +1415,7 @@ local function EnsureMapHooks()
         end
         Flow:ApplyBlizzardAreaHighlightSetting()
         Flow:UpdateEliteMobMarkers()
+        Flow:UpdateGiverHighlight()
       end)
     end
     if WorldMapFrame.OnMapChanged then
@@ -1182,6 +1429,7 @@ local function EnsureMapHooks()
         end
         Flow:ApplyBlizzardAreaHighlightSetting()
         Flow:UpdateEliteMobMarkers()
+        Flow:UpdateGiverHighlight()
       end)
     end
   end
@@ -1316,8 +1564,82 @@ local function ResolveShowableMap(q)
   return best or viewed
 end
 
+-- Dungeon mode: the quest's giver (or rewarder, when ready to turn in) stays marked
+-- on the world map after clicking the quest, until the map is closed.
+local giverOverlay
+local giverCells, giverIcons = {}, {}
+
+function Flow:UpdateGiverHighlight()
+  for _, t in ipairs(giverCells) do t:Hide() end
+  for _, t in ipairs(giverIcons) do t:Hide() end
+
+  local q = self.giverQuest
+  if not q or TheFlowDB.viewMode ~= "dungeon" then return end
+  local canvas = GetWorldMapCanvas()
+  if not canvas or IsForbiddenFrame(canvas) or not WorldMapFrame or not WorldMapFrame.GetMapID then return end
+  local mapID = WorldMapFrame:GetMapID()
+  local cw, ch = canvas:GetWidth(), canvas:GetHeight()
+  if not mapID or not cw or cw <= 0 or not ch or ch <= 0 then return end
+
+  local quest = DB:GetQuest(q.questID)
+  if not quest then return end
+  local by = (q.status == "TurnIn") and quest.finishedBy or quest.startedBy
+  if type(by) ~= "table" then return end
+
+  local points = {}
+  local function addSpawns(spawns)
+    for zoneKey, coords in pairs(type(spawns) == "table" and spawns or {}) do
+      local zone = tonumber(zoneKey)
+      if zone and (zone == mapID or DB:GetUiMapID(zone) == mapID or DB:GetClassicUiMapID(zone) == mapID) then
+        for _, coord in ipairs(type(coords) == "table" and coords or {}) do
+          local x = type(coord) == "table" and tonumber(coord[1])
+          local y = type(coord) == "table" and tonumber(coord[2])
+          if x and y and x > 0 and y > 0 and x <= 100 and y <= 100 then
+            points[#points + 1] = { x = x, y = y }
+          end
+        end
+        if #points > 0 then return end -- the same zone can be listed under two keys
+      end
+    end
+  end
+  for _, npcID in ipairs(by[1] or {}) do addSpawns(DB:GetNpcSpawns(npcID)) end
+  for _, objID in ipairs(by[2] or {}) do addSpawns(DB:GetObjectSpawns(objID)) end
+  if #points == 0 then return end
+
+  if not giverOverlay then
+    giverOverlay = CreateFrame("Frame", nil, canvas)
+    giverOverlay:SetFrameStrata("FULLSCREEN")
+    giverOverlay:SetFrameLevel(980)
+  end
+  giverOverlay:SetParent(canvas)
+  giverOverlay:SetAllPoints(canvas)
+  giverOverlay:Show()
+
+  DrawAreaHighlight(giverOverlay, giverCells, canvas, cw, ch, points, function()
+    return 1.0, 0.82, 0.0, 0.55
+  end)
+
+  local texture = (q.status == "TurnIn") and "Interface\\GossipFrame\\ActiveQuestIcon"
+    or "Interface\\GossipFrame\\AvailableQuestIcon"
+  for i, pt in ipairs(points) do
+    local icon = giverIcons[i]
+    if not icon then
+      icon = giverOverlay:CreateTexture(nil, "OVERLAY")
+      icon:SetSize(24, 24)
+      giverIcons[i] = icon
+    end
+    icon:SetTexture(texture)
+    icon:ClearAllPoints()
+    icon:SetPoint("CENTER", canvas, "TOPLEFT", (pt.x / 100) * cw, -(pt.y / 100) * ch)
+    icon:Show()
+  end
+end
+
 function Flow:HighlightQuestOnMap(q, forceOpenMap)
   if forceOpenMap then
+    local marked = q and TheFlowDB.viewMode == "dungeon"
+      and (q.status == "Available" or q.status == "ChainLocked" or q.status == "TurnIn")
+    self.giverQuest = marked and q or nil
     local mapID = ResolveShowableMap(q)
     if C_Map and C_Map.OpenWorldMap and mapID then
       pcall(C_Map.OpenWorldMap, mapID)
@@ -1332,6 +1654,10 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
       end
     end
     self:ApplyBlizzardAreaHighlightSetting()
+    self:UpdateGiverHighlight()
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.1, function() Flow:UpdateGiverHighlight() end)
+    end
   end
 
   self:ClearMapHighlight()
@@ -1368,7 +1694,11 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
     return
   end
 
-  if WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.GetMapID and q.uiMapID and WorldMapFrame:GetMapID() ~= q.uiMapID then
+  -- Dungeon quests belong to the instance, but their steps can be on any map,
+  -- so their points are looked up for the map being viewed.
+  local shownMapID = WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
+  local isDungeonMode = (TheFlowDB.viewMode == "dungeon")
+  if not isDungeonMode and shownMapID and q.uiMapID and shownMapID ~= q.uiMapID then
     return
   end
 
@@ -1381,10 +1711,14 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
   -- Merge the quest's own area coords + chain-locked quest area coords (amber tint for chain-locked)
   local areaCoords = {}
   local lockedOnly = (q.status == "ChainLocked")
-  for _, pt in ipairs(q.mapCoords or {}) do
+  local questCoords, chainCoords = q.mapCoords, q.chainLockedCoords
+  if isDungeonMode then
+    questCoords, chainCoords = Flow:GetQuestMapCoords(q.questID, q.status, shownMapID), nil
+  end
+  for _, pt in ipairs(questCoords or {}) do
     areaCoords[#areaCoords + 1] = { x = pt.x, y = pt.y, locked = lockedOnly }
   end
-  for _, pt in ipairs(q.chainLockedCoords or {}) do
+  for _, pt in ipairs(chainCoords or {}) do
     areaCoords[#areaCoords + 1] = { x = pt.x, y = pt.y, locked = true }
   end
 
@@ -1402,75 +1736,10 @@ function Flow:HighlightQuestOnMap(q, forceOpenMap)
     -- blue area highlight (50% transparent)
     local r, g, b, a = 0.00, 0.35, 1.00, 0.50
 
-    -- finer grid + soft (feathered) rim so the edges of the area are smooth instead of blocky
-    local GRID_COLS = 200
-    local GRID_ROWS = 134
-    local RADIUS_X = 3.2
-    local RADIUS_Y = 4.6
-    local INNER = 0.78  -- fully opaque up to this fraction of the radius
-    local OUTER = 1.12  -- fades to transparent at this fraction
-    local filledCells = {}
-
-    for _, pt in ipairs(areaCoords) do
-      local cMin = math.max(1, math.floor(((pt.x - RADIUS_X * OUTER) / 100) * GRID_COLS))
-      local cMax = math.min(GRID_COLS, math.ceil(((pt.x + RADIUS_X * OUTER) / 100) * GRID_COLS))
-      local rMin = math.max(1, math.floor(((pt.y - RADIUS_Y * OUTER) / 100) * GRID_ROWS))
-      local rMax = math.min(GRID_ROWS, math.ceil(((pt.y + RADIUS_Y * OUTER) / 100) * GRID_ROWS))
-      for gy = rMin, rMax do
-        local cyPct = ((gy - 0.5) / GRID_ROWS) * 100
-        local dyNorm = (cyPct - pt.y) / RADIUS_Y
-        for gx = cMin, cMax do
-          local cxPct = ((gx - 0.5) / GRID_COLS) * 100
-          local dxNorm = (cxPct - pt.x) / RADIUS_X
-          local d = math.sqrt(dxNorm * dxNorm + dyNorm * dyNorm)
-          if d < OUTER then
-            local t = (d - INNER) / (OUTER - INNER)
-            if t < 0 then t = 0 end
-            local f = 1 - t * t * (3 - 2 * t) -- smoothstep falloff
-            if f > 0.03 then
-              local key = gy * 1000 + gx
-              local existing = filledCells[key]
-              if existing then
-                if f > existing.f then existing.f = f end -- overlapping points merge without darker seams
-                if not pt.locked then existing.locked = false end
-              else
-                filledCells[key] = { gx = gx, gy = gy, f = f, locked = pt.locked and true or false }
-              end
-            end
-          end
-        end
-      end
-    end
-
-    local cellIdx = 0
-    for _, cell in pairs(filledCells) do
-      cellIdx = cellIdx + 1
-      local tex = mapAreaFills[cellIdx]
-      if not tex then
-        tex = mapAreaOverlay:CreateTexture(nil, "ARTWORK")
-        tex:SetTexture("Interface\\Buttons\\WHITE8x8")
-        if tex.SetSnapToPixelGrid then
-          tex:SetSnapToPixelGrid(true)
-          tex:SetTexelSnappingBias(0)
-        end
-        mapAreaFills[cellIdx] = tex
-      end
-      local xLeft = math.floor(((cell.gx - 1) / GRID_COLS) * cw + 0.5)
-      local xRight = math.floor((cell.gx / GRID_COLS) * cw + 0.5)
-      local yTop = math.floor(((cell.gy - 1) / GRID_ROWS) * ch + 0.5)
-      local yBottom = math.floor((cell.gy / GRID_ROWS) * ch + 0.5)
-
-      tex:SetParent(mapAreaOverlay)
-      tex:ClearAllPoints()
-      tex:SetPoint("TOPLEFT", canvas, "TOPLEFT", xLeft, -yTop)
-      tex:SetPoint("BOTTOMRIGHT", canvas, "TOPLEFT", xRight, -yBottom)
-      if cell.locked then
-        tex:SetVertexColor(1.0, 0.65, 0.0, 0.42 * cell.f)
-      else
-        tex:SetVertexColor(r, g, b, a * cell.f)
-      end
-      tex:Show()
-    end
+    DrawAreaHighlight(mapAreaOverlay, mapAreaFills, canvas, cw, ch, areaCoords, function(locked)
+      if locked then return 1.0, 0.65, 0.0, 0.42 end
+      return r, g, b, a
+    end)
   end
 
 end
@@ -1577,7 +1846,7 @@ function Flow:ApplyCollapsedState()
       self.scrollFrame:Hide()
       if self.scrollBar then self.scrollBar:Hide() end
       self:SetWidth(WINDOW_WIDTH)
-      self:SetHeight(38)
+      self:SetHeight(COLLAPSED_HEIGHT)
     else
       self.scrollFrame:Show()
       self:RenderAllCards()
@@ -1663,14 +1932,19 @@ function Flow:CreateUI()
 
   local function UpdateModeButtonSize(btn)
     btn:SetText(TheFlowDB.viewMode == "dungeon" and L.DUNGEON_LABEL or L.ZONE_LABEL)
-    local fs = btn:GetFontString()
-    local tw = (fs and fs:GetStringWidth()) or 50
-    btn:SetWidth(math.max(54, tw + 22))
+    -- the mode button and the zone list split the room left of the icon buttons evenly
+    local buttonsWidth = 6 * HEADER_BTN_SIZE + 5 * 4
+    local half = math.floor((WINDOW_WIDTH - WINDOW_PAD * 2 - buttonsWidth - 5 - 4) / 2)
+    btn:SetWidth(half)
+    if Flow.zoneDropdown then
+      -- the list's art is 18 wider than the width it is given
+      UIDropDownMenu_SetWidth(Flow.zoneDropdown, half - 18)
+    end
   end
 
   local modeBtn = CreateFrame("Button", "TheFlowModeButton", self, "UIPanelButtonTemplate")
-  modeBtn:SetSize(74, 22)
-  modeBtn:SetPoint("LEFT", self, "TOPLEFT", 10, -21)
+  modeBtn:SetSize(74, 24) -- as tall as the zone list
+  modeBtn:SetPoint("LEFT", self, "TOPLEFT", WINDOW_PAD, -(WINDOW_PAD + HEADER_BTN_SIZE / 2))
   UpdateModeButtonSize(modeBtn)
   self.modeBtn = modeBtn
   self.UpdateModeButtonSize = function() UpdateModeButtonSize(modeBtn) end
@@ -1696,10 +1970,10 @@ function Flow:CreateUI()
   local DUNGEONS_PER_PAGE = 15
 
   local zoneDropdown = CreateFrame("Frame", "TheFlowZoneDropdown", self, "UIDropDownMenuTemplate")
-  zoneDropdown:SetPoint("LEFT", modeBtn, "RIGHT", -10, -2)
-  UIDropDownMenu_SetWidth(zoneDropdown, 130)
+  zoneDropdown:SetPoint("LEFT", modeBtn, "RIGHT", -12, -1.5) -- the box art sits 1.5 above the frame center
   UIDropDownMenu_SetText(zoneDropdown, L_LOADING_DB)
   self.zoneDropdown = zoneDropdown
+  UpdateModeButtonSize(modeBtn)
   UIDropDownMenu_Initialize(zoneDropdown, function(_, level)
     if level ~= 1 then return end
     if TheFlowDB.viewMode == "dungeon" then
@@ -1820,7 +2094,7 @@ function Flow:CreateUI()
   end)
 
   local collapseBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Buttons\\UI-MinusButton-Up")
-  collapseBtn:SetPoint("TOPRIGHT", -6, -7)
+  collapseBtn:SetPoint("TOPRIGHT", -WINDOW_PAD, -WINDOW_PAD)
   collapseBtn:SetScript("OnClick", function()
     -- manual toggle: cancels any pending auto-expand and never repositions the window
     Flow.autoCollapsedByOverlap = false
@@ -1894,19 +2168,25 @@ function Flow:CreateUI()
   end)
   bankToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.bankToggleBtn = bankToggleBtn
-  spinnerFrame:SetPoint("RIGHT", bankToggleBtn, "LEFT", -5, 0)
+  -- inside the zone list, so the list can reach the buttons
+  spinnerFrame:SetPoint("LEFT", self.zoneDropdown, "LEFT", 24, 1.5)
+  spinnerFrame:SetFrameLevel(self.zoneDropdown:GetFrameLevel() + 3)
 
   self:UpdateHeaderToggleButtons()
 
   local scrollFrame = CreateFrame("ScrollFrame", "TheFlowScrollFrame", self, "UIPanelScrollFrameTemplate")
-  scrollFrame:SetPoint("TOPLEFT", 10, -38)
-  scrollFrame:SetPoint("BOTTOMRIGHT", -(10 + SCROLLBAR_RESERVE), 10)
+  scrollFrame:SetPoint("TOPLEFT", WINDOW_PAD, -CONTENT_TOP)
+  scrollFrame:SetPoint("BOTTOMRIGHT", -(WINDOW_PAD + SCROLLBAR_RESERVE), WINDOW_PAD)
 
   local scrollBar = scrollFrame.ScrollBar or _G["TheFlowScrollFrameScrollBar"]
   if scrollBar then
     scrollBar:ClearAllPoints()
-    scrollBar:SetPoint("TOPRIGHT", self, "TOPRIGHT", -8, -54)
-    scrollBar:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -8, 24)
+    -- The classic template hangs its arrow buttons outside the bar: leave room for them
+    local arrow = (scrollBar.ScrollUpButton or _G["TheFlowScrollFrameScrollBarScrollUpButton"]) and 16 or 0
+    -- Centered between the cards and the window border, whatever the bar's own width
+    local center = (WINDOW_PAD + SCROLLBAR_RESERVE + 3) / 2 -- 3: the border's inward art
+    scrollBar:SetPoint("TOP", self, "TOPRIGHT", -center, -(CONTENT_TOP + arrow))
+    scrollBar:SetPoint("BOTTOM", self, "BOTTOMRIGHT", -center, WINDOW_PAD + arrow)
     scrollBar:Hide()
   end
   self.scrollBar = scrollBar
@@ -1946,8 +2226,8 @@ function Flow:UpdateScrollbarVisibility(contentHeight)
   self:SetWidth(WINDOW_WIDTH)
   if TheFlowDB.collapsed then
     self.scrollFrame:ClearAllPoints()
-    self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
-    self.scrollFrame:SetPoint("BOTTOMRIGHT", -10, 10)
+    self.scrollFrame:SetPoint("TOPLEFT", WINDOW_PAD, -CONTENT_TOP)
+    self.scrollFrame:SetPoint("BOTTOMRIGHT", -WINDOW_PAD, WINDOW_PAD)
     if self.scrollBar then self.scrollBar:Hide() end
     return
   end
@@ -1955,8 +2235,8 @@ function Flow:UpdateScrollbarVisibility(contentHeight)
   local needsScroll = (contentHeight or 0) > (viewH + 1)
   local oldCardWidth = self.contentFrame and self.contentFrame:GetWidth()
   self.scrollFrame:ClearAllPoints()
-  self.scrollFrame:SetPoint("TOPLEFT", 10, -38)
-  self.scrollFrame:SetPoint("BOTTOMRIGHT", needsScroll and -(10 + SCROLLBAR_RESERVE) or -10, 10)
+  self.scrollFrame:SetPoint("TOPLEFT", WINDOW_PAD, -CONTENT_TOP)
+  self.scrollFrame:SetPoint("BOTTOMRIGHT", needsScroll and -(WINDOW_PAD + SCROLLBAR_RESERVE) or -WINDOW_PAD, WINDOW_PAD)
   if needsScroll then
     if self.scrollBar then
       self.scrollBar:Show()
@@ -2039,12 +2319,6 @@ function Flow:GetOrCreateCardBox(cardIndex)
     box:SetBackdrop(NS.BACKDROP)
   end
 
-  local charLabel = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  charLabel:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 10, 6)
-  charLabel:SetJustifyH("LEFT")
-  charLabel:Hide()
-  box.charLabel = charLabel
-
   box.questButtons = {}
   self.cardBoxes[cardIndex] = box
   return box
@@ -2088,6 +2362,10 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   local fontPath, _, flags = GameFontHighlightSmall:GetFont()
   btn.text:SetFont(fontPath, TheFlowDB.fontSize or 12, flags)
   btn.strikeLines = {}
+
+  btn.statusIcon = btn:CreateTexture(nil, "ARTWORK")
+  btn.statusIcon:SetSize(14, 14)
+  btn.statusIcon:Hide()
 
   -- Quest item icon: framed like the header buttons, mouse off so clicks reach the quest row
   local itemIcon = CreateHeaderIconButton(btn, HEADER_BTN_SIZE)
@@ -2238,19 +2516,21 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   return btn
 end
 
-function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, contentLeft, contentWidth)
+function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   local btn = self:GetOrCreateBoxQuestButton(box, btnIndex)
   btn.questData = q
-  btn:SetWidth(contentWidth)
-  btn.text:SetWidth(contentWidth - QUEST_ACTION_WIDTH - 4)
+  local rowWidth = GetCurrentCardWidth() - CARD_INSET * 2
+  local textWidth = rowWidth - ROW_TEXT_X - HEADER_BTN_SIZE - ICON_MARGIN * 2
+  btn.statusIcon:Hide()
+  btn:SetWidth(rowWidth)
+  btn.text:SetWidth(textWidth)
   local itemID = DB:GetQuestItemID(q.questID)
   local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
   local texture = itemID and getInfo and select(5, getInfo(itemID))
   if texture then
     btn.itemIcon.icon:SetTexture(texture)
-    -- Stays inside the row, so the hover highlight surrounds it
     btn.itemIcon:ClearAllPoints()
-    btn.itemIcon:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -1, -1)
+    btn.itemIcon:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -ICON_MARGIN, -ICON_MARGIN)
     btn.itemIcon:Show()
   else
     btn.itemIcon:Hide()
@@ -2286,15 +2566,19 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
     chainSuffix = string.format(" (%d)", q.chainStep or 1)
   end
 
-  local statusIcon = ""
+  local statusTexture
   if q.status == "Available" or q.status == "ChainLocked" then
-    statusIcon = "|TInterface\\GossipFrame\\AvailableQuestIcon:14:14|t "
+    statusTexture = "Interface\\GossipFrame\\AvailableQuestIcon"
   elseif q.status == "TurnIn" then
-    statusIcon = "|TInterface\\GossipFrame\\ActiveQuestIcon:14:14|t "
+    statusTexture = "Interface\\GossipFrame\\ActiveQuestIcon"
+  end
+  if statusTexture then
+    btn.statusIcon:SetTexture(statusTexture)
+    btn.statusIcon:Show()
   end
   local isDungeonQuest = (q.questData and DB:IsQuestDungeon(q.questData)) or false
   local levelTag = isDungeonQuest and string.format("%dD", q.level or 0) or tostring(q.level or 0)
-  lines[#lines + 1] = string.format("%s%s%s[%s] %s%s|r%s", statusPrefix, statusIcon, titleColor, levelTag, q.name or "", chainSuffix, zoneBadge)
+  lines[#lines + 1] = string.format("%s%s[%s] %s%s|r%s", statusPrefix, titleColor, levelTag, q.name or "", chainSuffix, zoneBadge)
 
   if isCompleted or (not isPassiveCard and not isNotTaken and q.status ~= "TurnIn") then
     local objList = q.objectives or {}
@@ -2307,37 +2591,9 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
   end
 
   btn.text:SetText(table.concat(lines, "\n"))
-  -- Rows with an icon are tall enough that icons never overlap
-  local minHeight = texture and (HEADER_BTN_SIZE + 2) or 20
-  local h = math.max(minHeight, btn.text:GetStringHeight() + 6)
-  btn:SetHeight(h)
-
-  if isCompleted then
-    btn.strikeLines = btn.strikeLines or {}
-    local fontSize = TheFlowDB.fontSize or 12
-    local lineStep = fontSize + 3
-    local maxW = contentWidth - QUEST_ACTION_WIDTH - 8
-    local textW = math.min(maxW, math.max(20, btn.text:GetStringWidth() or maxW))
-    local lineCount = math.max(1, math.floor((btn.text:GetStringHeight() + 2) / lineStep))
-    for i = 1, lineCount do
-      local lineTex = btn.strikeLines[i]
-      if not lineTex then
-        lineTex = btn:CreateTexture(nil, "OVERLAY")
-        lineTex:SetHeight(1)
-        lineTex:SetColorTexture(0.50, 0.50, 0.50, 0.90)
-        btn.strikeLines[i] = lineTex
-      end
-      lineTex:ClearAllPoints()
-      local yLine = -(2 + (i - 1) * lineStep + fontSize * 0.52)
-      local xStart = (i == 1) and 2 or 8
-      lineTex:SetPoint("TOPLEFT", btn, "TOPLEFT", xStart, yLine)
-      lineTex:SetWidth(math.max(12, textW - (xStart - 2)))
-      lineTex:Show()
-    end
-  end
-  btn:ClearAllPoints()
-  btn:SetPoint("TOPLEFT", contentLeft, -yOffset)
-
+  btn.hasIcon = texture and true or false
+  btn.isStruck = isCompleted
+  btn.textWidth = textWidth
   btn:SetScript("OnClick", function(_, mouseButton)
     if mouseButton == "RightButton" then
       Flow.hoveredQuestBtn = nil
@@ -2357,23 +2613,98 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, yOffset, isPassiveCard, co
     end
   end)
   btn:Show()
+end
 
-  return yOffset + h + 4
+local function StrikeRowText(btn, padTop)
+  btn.strikeLines = btn.strikeLines or {}
+  local fontSize = TheFlowDB.fontSize or 12
+  local lineStep = fontSize + 3
+  local maxW = btn.textWidth - 4
+  local textW = math.min(maxW, math.max(20, btn.text:GetStringWidth() or maxW))
+  local lineCount = math.max(1, math.floor((btn.text:GetStringHeight() + 2) / lineStep))
+  for i = 1, lineCount do
+    local lineTex = btn.strikeLines[i]
+    if not lineTex then
+      lineTex = btn:CreateTexture(nil, "OVERLAY")
+      lineTex:SetHeight(1)
+      lineTex:SetColorTexture(0.50, 0.50, 0.50, 0.90)
+      btn.strikeLines[i] = lineTex
+    end
+    lineTex:ClearAllPoints()
+    local yLine = -(padTop + (i - 1) * lineStep + fontSize * 0.52)
+    local xStart = (i == 1) and ROW_TEXT_X or (ROW_TEXT_X + 6)
+    lineTex:SetPoint("TOPLEFT", btn, "TOPLEFT", xStart, yLine)
+    lineTex:SetWidth(math.max(12, textW - (xStart - ROW_TEXT_X)))
+    lineTex:Show()
+  end
+end
+
+-- Stacks the card's rows edge to edge and returns the card height.
+local function LayoutCardRows(box, count)
+  local y = CARD_INSET
+  for i = 1, count do
+    local btn = box.questButtons[i]
+    -- Every quest is as low as the item icon allows; only longer text makes it taller
+    local textHeight = btn.text:GetStringHeight()
+    local height = math.max(textHeight + ROW_PAD * 2, HEADER_BTN_SIZE + ICON_MARGIN * 2)
+    local padTop = (height - textHeight) / 2 -- text stays vertically centered
+    btn:SetHeight(height)
+    btn.text:ClearAllPoints()
+    btn.text:SetPoint("TOPLEFT", ROW_TEXT_X, -padTop)
+    -- centered on the title line
+    btn.statusIcon:ClearAllPoints()
+    btn.statusIcon:SetPoint("CENTER", btn, "TOPLEFT", ROW_ICON_X + 7, -(padTop + (TheFlowDB.fontSize or 12) / 2))
+    if btn.isStruck then
+      StrikeRowText(btn, padTop)
+    end
+    btn:ClearAllPoints()
+    btn:SetPoint("TOPLEFT", CARD_INSET, -y)
+    y = y + height
+  end
+  return y + CARD_INSET
 end
 
 function Flow:AutoFitMainWindowHeight(contentHeight)
   if TheFlowDB.collapsed then
     self:SetWidth(WINDOW_WIDTH)
-    self:SetHeight(38)
+    self:SetHeight(COLLAPSED_HEIGHT)
     if self.scrollBar then self.scrollBar:Hide() end
     self:CheckOverlapAndAutoCollapse()
     return
   end
   local maxH = GetStandardChatClearanceHeight()
-  local targetH = math.min(maxH, math.max(100, math.ceil(contentHeight + 50)))
+  local targetH = math.min(maxH, math.ceil(contentHeight + CONTENT_TOP + WINDOW_PAD))
   self:SetHeight(targetH)
   self:UpdateScrollbarVisibility(contentHeight)
   self:CheckOverlapAndAutoCollapse()
+end
+
+-- The "nothing here" card, the same in the quest list and in the hidden list
+function Flow:ShowEmptyCard(message, offsetY)
+  local box = self:GetOrCreateCardBox(1)
+  box.cardIndex = 1
+  box.cardKey = nil
+  box.isPassive = false
+  ApplyCardVisualStyle(box, true)
+
+  if not box.emptyText then
+    local et = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    et:SetJustifyH("LEFT")
+    et:SetWordWrap(true)
+    box.emptyText = et
+  end
+  box.emptyText:ClearAllPoints()
+  box.emptyText:SetPoint("TOPLEFT", CARD_CONTENT_LEFT, -10)
+  box.emptyText:SetWidth(GetCurrentCardWidth() - CARD_CONTENT_LEFT - 7)
+  box.emptyText:SetText(message)
+  box.emptyText:Show()
+
+  local height = math.max(36, box.emptyText:GetStringHeight() + 8) + 20
+  box:SetHeight(height)
+  box:ClearAllPoints()
+  box:SetPoint("TOPLEFT", 0, -offsetY)
+  box:Show()
+  return height
 end
 
 function Flow:RenderAllCards()
@@ -2383,7 +2714,6 @@ function Flow:RenderAllCards()
       b.questData = nil
       b:Hide()
     end
-    if box.charLabel then box.charLabel:Hide() end
     if box.emptyText then box.emptyText:Hide() end
     box.isIgnoredCard = false
     box.cardDataRef = nil
@@ -2395,15 +2725,12 @@ function Flow:RenderAllCards()
 
   if TheFlowDB.collapsed then
     self:SetWidth(WINDOW_WIDTH)
-    self:SetHeight(38)
+    self:SetHeight(COLLAPSED_HEIGHT)
     if self.scrollBar then self.scrollBar:Hide() end
     return
   end
 
   if self.showingIgnoredView then
-    local contentLeft = CARD_CONTENT_LEFT
-    local cardWidth = GetCurrentCardWidth()
-    local contentWidth = cardWidth - contentLeft - 3
     local list = {}
     for _, rec in pairs(self:GetIgnoredCards()) do
       list[#list + 1] = rec
@@ -2418,27 +2745,7 @@ function Flow:RenderAllCards()
 
     local totalY = 18
     if #list == 0 then
-      local emptyBox = self:GetOrCreateCardBox(1)
-      emptyBox.cardIndex = 1
-      emptyBox.cardKey = nil
-      emptyBox.isPassive = false
-      ApplyCardVisualStyle(emptyBox, false)
-      local emptyBtn = self:GetOrCreateBoxQuestButton(emptyBox, 1)
-      emptyBtn.itemIcon:Hide()
-      emptyBtn:SetWidth(cardWidth - 11)
-      emptyBtn.text:SetWidth(cardWidth - 15)
-      emptyBtn.text:SetText(L.NO_IGNORED)
-      local eh = math.max(30, emptyBtn.text:GetStringHeight() + 8)
-      emptyBtn:SetHeight(eh)
-      emptyBtn:ClearAllPoints()
-      emptyBtn:SetPoint("TOPLEFT", 8, -10)
-      emptyBtn:SetScript("OnClick", nil)
-      emptyBtn:Show()
-      emptyBox:SetHeight(eh + 20)
-      emptyBox:ClearAllPoints()
-      emptyBox:SetPoint("TOPLEFT", 0, -totalY)
-      emptyBox:Show()
-      totalY = totalY + eh + 24
+      totalY = totalY + self:ShowEmptyCard(L.NO_IGNORED, totalY) + CARD_GAP
     else
       for idx, rec in ipairs(list) do
         local box = self:GetOrCreateCardBox(idx)
@@ -2449,38 +2756,28 @@ function Flow:RenderAllCards()
         box.cardDataRef = rec
         ApplyCardVisualStyle(box, true)
 
-        local innerY = 10
         local btnIndex = 0
         for _, q in ipairs(rec.orderedQuests or {}) do
           btnIndex = btnIndex + 1
-          innerY = self:RenderQuestEntryInBox(box, btnIndex, q, innerY, false, contentLeft, contentWidth)
+          self:RenderQuestEntryInBox(box, btnIndex, q, false)
         end
 
-        if box.charLabel then
-          box.charLabel:SetText(string.format(L.IGNORED_BY_FMT, rec.character or "?"))
-          box.charLabel:Show()
-        end
-
-        local boxHeight = math.max(38, innerY + 22)
+        local boxHeight = math.max(28, LayoutCardRows(box, btnIndex))
         box:SetHeight(boxHeight)
         box:ClearAllPoints()
         box:SetPoint("TOPLEFT", 0, -totalY)
         box:Show()
-        totalY = totalY + boxHeight + 8
+        totalY = totalY + boxHeight + CARD_GAP
       end
     end
 
-    local finalHeight = math.max(20, totalY)
+    local finalHeight = math.max(20, totalY - CARD_GAP)
     self.contentFrame:SetHeight(finalHeight)
     self:AutoFitMainWindowHeight(finalHeight)
     return
   end
 
   local hidePassiveSteps = (TheFlowDB.hideFutureSteps == true)
-  local contentLeft = CARD_CONTENT_LEFT
-  local cardWidth = GetCurrentCardWidth()
-  local contentWidth = cardWidth - contentLeft - 3
-
   local total = #self.currentCards
   local hasVisibleActive = false
   if total > 0 and hidePassiveSteps then
@@ -2492,31 +2789,9 @@ function Flow:RenderAllCards()
     end
   end
   if total == 0 or (hidePassiveSteps and not hasVisibleActive) then
-    local emptyBox = self:GetOrCreateCardBox(1)
-    emptyBox.cardIndex = 1
-    emptyBox.cardKey = nil
-    emptyBox.isPassive = false
-    ApplyCardVisualStyle(emptyBox, true)
-
-    if not emptyBox.emptyText then
-      local et = emptyBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-      et:SetJustifyH("LEFT")
-      et:SetWordWrap(true)
-      emptyBox.emptyText = et
-    end
-    emptyBox.emptyText:ClearAllPoints()
-    emptyBox.emptyText:SetPoint("TOPLEFT", contentLeft, -10)
-    emptyBox.emptyText:SetWidth(contentWidth - 4)
-    emptyBox.emptyText:SetText(L.NO_QUESTS)
-    emptyBox.emptyText:Show()
-    local eh = math.max(36, emptyBox.emptyText:GetStringHeight() + 8)
-
-    emptyBox:SetHeight(eh + 20)
-    emptyBox:ClearAllPoints()
-    emptyBox:SetPoint("TOPLEFT", 0, 0)
-    emptyBox:Show()
-    self.contentFrame:SetHeight(eh + 24)
-    self:AutoFitMainWindowHeight(eh + 24)
+    local height = self:ShowEmptyCard(L.NO_QUESTS, 0)
+    self.contentFrame:SetHeight(height)
+    self:AutoFitMainWindowHeight(height)
     return
   end
 
@@ -2562,27 +2837,26 @@ function Flow:RenderAllCards()
 
     ApplyCardVisualStyle(box, not isPassiveCard)
 
-    local innerY = 10
     local btnIndex = 0
     local hideChainNext = (TheFlowDB.hideChainNext == true)
     for _, q in ipairs(cardData.orderedQuests or {}) do
       if not (hideChainNext and q.status == "ChainLocked") then
         btnIndex = btnIndex + 1
-        innerY = self:RenderQuestEntryInBox(box, btnIndex, q, innerY, isPassiveCard, contentLeft, contentWidth)
+        self:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
       end
     end
 
-    local boxHeight = math.max(28, innerY + 6)
+    local boxHeight = math.max(28, LayoutCardRows(box, btnIndex))
     box:SetHeight(boxHeight)
     box:ClearAllPoints()
     box:SetPoint("TOPLEFT", 0, -totalY)
     box:Show()
 
-    totalY = totalY + boxHeight + 8
+    totalY = totalY + boxHeight + CARD_GAP
     end
   end
 
-  local finalHeight = math.max(20, totalY)
+  local finalHeight = math.max(20, totalY - CARD_GAP)
   self.contentFrame:SetHeight(finalHeight)
   self:AutoFitMainWindowHeight(finalHeight)
 end

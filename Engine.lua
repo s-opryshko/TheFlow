@@ -1140,7 +1140,49 @@ local function HasLocatedGiver(by)
   return false
 end
 
-function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneName, px, py, allIDs, isNearbyZone, hopDistance, zoneTierPriority)
+-- True when some objective of the quest can only be done inside this dungeon (a boss,
+-- a dungeon-only item). Things that also exist outside, like wool cloth, don't count.
+local function HasDungeonOnlyObjective(q, areaID, uiMapID)
+  local function onlyHere(spawnTables)
+    local found = false
+    for _, spawns in ipairs(spawnTables) do
+      for zoneKey in pairs(type(spawns) == "table" and spawns or {}) do
+        local zone = tonumber(zoneKey)
+        if zone ~= areaID and zone ~= uiMapID and (not zone or DB:GetUiMapID(zone) ~= uiMapID) then
+          return false
+        end
+        found = true
+      end
+    end
+    return found
+  end
+
+  local function sources(npcs, objects)
+    local list = {}
+    for _, npc in ipairs(type(npcs) == "table" and npcs or {}) do
+      list[#list + 1] = DB:GetNpcSpawns(type(npc) == "table" and npc[1] or npc)
+    end
+    for _, object in ipairs(type(objects) == "table" and objects or {}) do
+      list[#list + 1] = DB:GetObjectSpawns(type(object) == "table" and object[1] or object)
+    end
+    return list
+  end
+
+  local obj = type(q.objectives) == "table" and q.objectives or {}
+  for _, creature in ipairs(obj[1] or {}) do
+    if onlyHere(sources({ creature }, nil)) then return true end
+  end
+  for _, gameObj in ipairs(obj[2] or {}) do
+    if onlyHere(sources(nil, { gameObj })) then return true end
+  end
+  for _, item in ipairs(obj[3] or {}) do
+    local itemID = type(item) == "table" and item[1] or item
+    if onlyHere(sources(DB:GetItemDropNpcs(itemID), DB:GetItemObjectDrops(itemID))) then return true end
+  end
+  return false
+end
+
+function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneName, px, py, allIDs, isNearbyZone, hopDistance, zoneTierPriority, coordsFor)
   local function AddItemSourceSpawns(itemID, status, killMobs, mapCoords, dist, bestCoord)
     local found = false
     if type(itemID) ~= "number" or itemID <= 0 then
@@ -1461,13 +1503,14 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     -- Each status has its own location. The quest's zone category is only used
     -- when the database doesn't know that location.
     local relevantHere = false
-    if status == "Available" or status == "Failed" then
+    if TheFlowDB.viewMode == "dungeon" and status ~= "ChainLocked" then
+      -- A dungeon's quests stay listed in every state, even when their next step is
+      -- outside the instance (e.g. quest 168, collected from mobs at the entrance).
+      relevantHere = zoneMatchesSort or hasStarterInZone or hasFinisherInZone
+        or HasDungeonOnlyObjective(q, targetAreaID, targetUiMapID)
+    elseif status == "Available" or status == "Failed" then
       -- Not taken (or to be retaken): where the quest is given
-      if TheFlowDB.viewMode == "dungeon" then
-        relevantHere = zoneMatchesSort or hasStarterInZone or hasFinisherInZone
-      else
-        relevantHere = hasStarterInZone or (zoneMatchesSort and not HasLocatedGiver(q.startedBy))
-      end
+      relevantHere = hasStarterInZone or (zoneMatchesSort and not HasLocatedGiver(q.startedBy))
     elseif status == "InProgress" then
       -- Active: where the unfinished objectives are
       if HasLocatedObjective(q) then
@@ -1490,6 +1533,12 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
 
     if dist >= 999 then dist = 100 end
     return true, killMobs, giverAcceptorNpcs, dist, mapCoords, bestCoord
+  end
+
+  -- Only the highlight points of one quest on this map were asked for.
+  if coordsFor then
+    local _, _, _, _, mapCoords = AnalyzeQuestForTargetZone(coordsFor.quest, coordsFor.status)
+    return mapCoords or {}
   end
 
   local function IsQuestRelevantForTargetZone(q)
@@ -2268,6 +2317,14 @@ local function IsQuestEntryWithinProximity(qEntry, fallbackMapID, px, py, pCont,
   return false
 end
 
+-- Where the quest's next step is on the given map, by the same rules as zone quests.
+function Flow:GetQuestMapCoords(questID, status, uiMapID)
+  local quest = DB:GetQuest(questID)
+  if not quest or not uiMapID then return {} end
+  return self:BuildGroupsForTargetZone(DB:GetAreaID(uiMapID), uiMapID, "", nil, nil, {}, false, 0, 1,
+    { quest = quest, status = status })
+end
+
 function Flow:BuildQuestCards()
   if not DB.mode and not DB:Init() then
     return {}, "QuestieDB not loaded", 0, 0, false
@@ -2395,6 +2452,53 @@ function Flow:BuildQuestCards()
         end
       end
     end
+    -- Dungeon quests can share a prerequisite chain (VanCleef and the Red Silk
+    -- Bandanas): join such cards so every quest is listed only once.
+    local merged = {}
+    for _, card in ipairs(cards) do
+      local ids = {}
+      for _, q in ipairs(card.orderedQuests) do ids[q.questID] = true end
+      local target
+      local i = 1
+      while i <= #merged do
+        local other = merged[i]
+        local shared = false
+        for _, q in ipairs(other.orderedQuests) do
+          if ids[q.questID] then shared = true break end
+        end
+        if not shared then
+          i = i + 1
+        else
+          if not target then
+            target = other
+          end
+          local from = (target == other) and card or other
+          local have = {}
+          for _, q in ipairs(target.orderedQuests) do have[q.questID] = true end
+          for _, q in ipairs(from.orderedQuests) do
+            if not have[q.questID] then
+              have[q.questID] = true
+              ids[q.questID] = true
+              target.orderedQuests[#target.orderedQuests + 1] = q
+            end
+          end
+          target.isCompleted = target.isCompleted and from.isCompleted
+          target.isActive = not target.isCompleted
+          target.isPassive = target.isCompleted and true or false
+          target.inProximity = target.inProximity or from.inProximity
+          target.sortDist = math.min(target.sortDist, from.sortDist)
+          if target == other then
+            i = i + 1
+          else
+            table.remove(merged, i)
+          end
+        end
+      end
+      if not target then
+        merged[#merged + 1] = card
+      end
+    end
+    cards = merged
     table.sort(cards, function(a, b)
       if a.isCompleted ~= b.isCompleted then
         return not a.isCompleted

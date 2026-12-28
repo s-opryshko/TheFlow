@@ -839,6 +839,14 @@ function DB:GetNpcSpawns(npcID)
   return res
 end
 
+-- Patrol routes: { [areaID] = { path, path, ... } }, path = { {x, y}, ... }. Only QuestieDB has them.
+function DB:GetNpcWaypoints(npcID)
+  local npcDB = _G.NpcDB
+  if type(npcDB) ~= "table" or type(npcDB.Get) ~= "function" then return nil end
+  local ok, waypoints = pcall(npcDB.Get, npcID, "waypoints")
+  return ok and type(waypoints) == "table" and waypoints or nil
+end
+
 function DB:GetAllNpcIDs()
   if allNpcIDsCache and #allNpcIDsCache > 0 then
     return allNpcIDsCache

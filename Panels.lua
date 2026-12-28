@@ -105,6 +105,62 @@ function Flow:FocusEliteMobOnMap(npcID)
   self:UpdateEliteMobMarkers()
 end
 
+-- A portrait can only be drawn once the client has the creature's data. A tooltip
+-- for a creature link makes it ask the server.
+local portraitScanTooltip
+local portraitLoadToken = 0
+
+local function RequestCreatureData(npcID)
+  if not portraitScanTooltip then
+    portraitScanTooltip = CreateFrame("GameTooltip", "TheFlowPortraitScanTooltip", nil, "GameTooltipTemplate")
+  end
+  portraitScanTooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
+  pcall(portraitScanTooltip.SetHyperlink, portraitScanTooltip,
+    string.format("unit:Creature-0-0-0-0-%d-0000000000", npcID))
+  portraitScanTooltip:Hide()
+end
+
+-- Loads the portraits of the elite mobs of the zone the character is in.
+function Flow:PreloadElitePortraits()
+  if not (C_Timer and C_Timer.After) then return end
+  local areaID, uiMapID = GetEliteMobFilterZone({ selectedZoneAreaID = 0 })
+  if not areaID and not uiMapID then return end
+  local ids = {}
+  for npcID, record in pairs(TheFlowDB.eliteMobCatalog or {}) do
+    if type(npcID) == "number" and type(record) == "table"
+      and IsDragonRank(record.rank or DB:GetNpcRank(npcID)) and IsNpcInZone(npcID, areaID, uiMapID) then
+      ids[#ids + 1] = npcID
+    end
+  end
+  portraitLoadToken = portraitLoadToken + 1
+  local token = portraitLoadToken
+
+  local function reload()
+    if token ~= portraitLoadToken then return end
+    NS.portraitGeneration = NS.portraitGeneration + 1
+    if Flow.eliteMobFrame and Flow.eliteMobFrame:IsShown() then
+      Flow:RenderEliteMobTable()
+    end
+  end
+
+  local nextIndex = 1
+  local function requestBatch()
+    if token ~= portraitLoadToken then return end
+    for i = nextIndex, math.min(nextIndex + 9, #ids) do
+      RequestCreatureData(ids[i])
+    end
+    nextIndex = nextIndex + 10
+    if nextIndex <= #ids then
+      C_Timer.After(0.2, requestBatch)
+    else
+      -- The server answers with a delay; a second pass catches slow answers.
+      C_Timer.After(1, reload)
+      C_Timer.After(5, reload)
+    end
+  end
+  requestBatch()
+end
+
 function Flow:RenderEliteMobTable()
   local frame = self.eliteMobFrame
   if not frame then return end
@@ -792,9 +848,6 @@ function Flow:RefreshBankSnapshot()
           if button.itemLink then
             NS.Tooltip:SetOwner(button, "ANCHOR_RIGHT")
             NS.Tooltip:SetHyperlink(button.itemLink)
-            if button.ownerName and button.ownerName ~= "" then
-              NS.Tooltip:AddLine(string.format(button.ownerFormat, button.ownerName), 0.65, 0.72, 0.82)
-            end
             NS.Tooltip:Show()
           end
         end)
@@ -802,10 +855,8 @@ function Flow:RefreshBankSnapshot()
         bankSnapshotItems[buttonIndex] = itemButton
       end
       itemButton.itemLink = item.link
-      itemButton.ownerName = section.charKey
       itemButton.theFlowPlace = section.charKey == currentCharKey
         and (TheFlowDB.bankShowInventory and "bags" or "bank") or nil
-      itemButton.ownerFormat = TheFlowDB.bankShowInventory and L.INVENTORY_CHAR_TIP or L.BANK_CHAR_TIP
       itemButton.icon:SetTexture(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
       itemButton.count:SetText((item.count or 1) > 1 and tostring(item.count) or "")
       local column = (itemPos - 1) % columns
@@ -1116,6 +1167,7 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
     local okSeed = pcall(self.SeedEliteMobCatalogFromDB, self, false, function()
       self:UpdateEliteMobMarkers()
       self:StartInitialLoadSpin()
+      self:PreloadElitePortraits()
     end)
     if not okSeed then
       self:UpdateEliteMobMarkers()
@@ -1137,7 +1189,10 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
       ScheduleBankSnapshotCapture()
     end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
-    if TheFlowDB and event == "ZONE_CHANGED_NEW_AREA" then SyncDungeonMode() end
+    if TheFlowDB and event == "ZONE_CHANGED_NEW_AREA" then
+      SyncDungeonMode()
+      self:PreloadElitePortraits()
+    end
     if TheFlowDB and TheFlowDB.viewMode ~= "dungeon" then
       TheFlowDB.selectedZoneAreaID = 0
     end
@@ -1256,35 +1311,45 @@ questItemLoader:SetScript("OnEvent", function(self)
   C_Timer.After(10, function() DB:StartQuestItemIndex() end)
 end)
 
-local function IsQuestItemToLabel(itemID)
-  -- Retry here in case the database wasn't ready at login
-  DB:StartQuestItemIndex()
-  if not DB:IsQuestItem(itemID) then return false end
-
-  -- The game already says "Quest Item" on items of the quest class (12)
-  local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-  return not (getInfo and select(6, getInfo(itemID)) == 12)
+-- The game writes "Quest Item" itself only on items bound to a quest; others of the
+-- quest class (Hops, for one) get no such line.
+local function HasGameQuestLine(tooltip)
+  local name = tooltip.GetName and tooltip:GetName()
+  if not name or not ITEM_BIND_QUEST then return false end
+  for i = 2, tooltip:NumLines() do
+    local line = _G[name .. "TextLeft" .. i]
+    local text = line and line:GetText()
+    if text and not (issecretvalue and issecretvalue(text)) and text == ITEM_BIND_QUEST then return true end
+  end
+  return false
 end
 
--- Other characters of this faction holding the item: { { charKey, count }, ... }
-local function CountOnOtherCharacters(snapshots, itemID)
-  local list = {}
-  if type(snapshots) ~= "table" then return list end
+local function IsQuestItemToLabel(tooltip, itemID)
+  -- Retry here in case the database wasn't ready at login
+  DB:StartQuestItemIndex()
+  return DB:IsQuestItem(itemID) and not HasGameQuestLine(tooltip)
+end
+
+-- Other characters of this faction holding the item, bank and bags together: { { charKey, count }, ... }
+local function CountOnOtherCharacters(itemID)
   local currentCharKey = GetCurrentCharacterKey()
   local faction = GetCurrentCharacterFaction()
   local needle = "item:" .. itemID .. "%f[%D]"
-  for charKey, snapshot in pairs(snapshots) do
-    if charKey ~= currentCharKey and type(snapshot) == "table" and snapshot.faction == faction then
-      local total = 0
-      for _, item in ipairs(snapshot.items or {}) do
-        if item.link and item.link:find(needle) then
-          total = total + (item.count or 1)
+  local totals = {}
+  for _, snapshots in ipairs({ TheFlowDB.bankSnapshots or {}, TheFlowDB.inventorySnapshots or {} }) do
+    for charKey, snapshot in pairs(snapshots) do
+      if charKey ~= currentCharKey and type(snapshot) == "table" and snapshot.faction == faction then
+        for _, item in ipairs(snapshot.items or {}) do
+          if item.link and item.link:find(needle) then
+            totals[charKey] = (totals[charKey] or 0) + (item.count or 1)
+          end
         end
       end
-      if total > 0 then
-        list[#list + 1] = { charKey = charKey, count = total }
-      end
     end
+  end
+  local list = {}
+  for charKey, count in pairs(totals) do
+    list[#list + 1] = { charKey = charKey, count = count }
   end
   table.sort(list, function(a, b) return a.charKey < b.charKey end)
   return list
@@ -1360,17 +1425,14 @@ local function BuildItemLines(tooltip, data)
   if not itemID or (issecretvalue and issecretvalue(itemID)) or not TheFlowDB then return end
 
   local changed = false
-  if IsQuestItemToLabel(itemID) then
+  if IsQuestItemToLabel(tooltip, itemID) then
     tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
     changed = true
   end
   if AddOwnHoldingLines(tooltip, itemID) then
     changed = true
   end
-  if AddHoldingLines(tooltip, L.ALT_BANKS, CountOnOtherCharacters(TheFlowDB.bankSnapshots, itemID)) then
-    changed = true
-  end
-  if AddHoldingLines(tooltip, L.ALT_INVENTORIES, CountOnOtherCharacters(TheFlowDB.inventorySnapshots, itemID)) then
+  if AddHoldingLines(tooltip, L.ALT_HOLDINGS, CountOnOtherCharacters(itemID)) then
     changed = true
   end
   if changed then tooltip:Show() end
