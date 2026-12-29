@@ -453,7 +453,7 @@ local function InitSettings()
   Flow.settingsInitialized = true
 
   local opts = CreateFrame("Frame", "TheFlowSettingsFrame", UIParent, "BackdropTemplate")
-  opts:SetSize(270, 542)
+  opts:SetSize(270, 570)
   opts:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
   opts:SetFrameStrata("FULLSCREEN_DIALOG")
   opts:SetClampedToScreen(true)
@@ -531,9 +531,14 @@ local function InitSettings()
     Flow:UpdateEliteMobMarkers()
   end)
 
+  MakeCheck(opts, L.OPT_ELITE_ALERT, "eliteAlert", 12, -478, function()
+    Flow:ApplyNameplateRange()
+    if not TheFlowDB.eliteAlert then Flow:HideEliteAlert() end
+  end)
+
   local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
   refreshBtn:SetSize(220, 22)
-  refreshBtn:SetPoint("TOPLEFT", 12, -490)
+  refreshBtn:SetPoint("TOPLEFT", 12, -518)
   refreshBtn:SetText(L.REFRESH_TIP)
   refreshBtn:SetScript("OnClick", function()
     Flow:ClearZoneCache()
@@ -1124,6 +1129,14 @@ local function SellAllJunkItems()
   end
 end
 
+-- Nameplates are what lets the alert see a mob, so show them as far as the client allows
+-- (it clamps the value to its own maximum)
+function Flow:ApplyNameplateRange()
+  if not TheFlowDB.eliteAlert or not SetCVar then return end
+  if InCombatLockdown and InCombatLockdown() then return end
+  pcall(SetCVar, "nameplateMaxDistance", "100")
+end
+
 Flow:RegisterEvent("ZONE_CHANGED_INDOORS")
 Flow:RegisterEvent("MERCHANT_SHOW")
 Flow:SetScript("OnEvent", function(self, event, arg1)
@@ -1163,6 +1176,7 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
     end
     self:ApplyBlizzardTrackerVisibility()
     self:ApplyBlizzardAreaHighlightSetting()
+    self:ApplyNameplateRange()
     self:SetSpinnerMode("FAST", 30)
     local okSeed = pcall(self.SeedEliteMobCatalogFromDB, self, false, function()
       self:UpdateEliteMobMarkers()
@@ -1427,6 +1441,13 @@ local function BuildItemLines(tooltip, data)
   local changed = false
   if IsQuestItemToLabel(tooltip, itemID) then
     tooltip:AddLine(L.QUEST_ITEM, 1, 0.82, 0)
+    changed = true
+  end
+  -- How many of the item fit into one stack; nothing for items that don't stack
+  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local stackSize = getInfo and select(8, getInfo(itemID))
+  if stackSize and stackSize > 1 then
+    tooltip:AddLine(string.format(L.STACK_SIZE, stackSize), 0.9, 0.9, 0.9)
     changed = true
   end
   if AddOwnHoldingLines(tooltip, itemID) then

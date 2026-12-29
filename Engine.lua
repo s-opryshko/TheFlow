@@ -54,6 +54,16 @@ local PROFESSION_SKILL_NAMES = {
   [773] = { "Inscription", "Начертание" },
 }
 
+local function PlayerKnowsSpell(spellID)
+  for _, check in ipairs({ IsPlayerSpell or false, IsSpellKnown or false, IsSpellKnownOrOverridesKnown or false }) do
+    if check then
+      local ok, known = pcall(check, spellID)
+      if ok and known then return true end
+    end
+  end
+  return false
+end
+
 local function PlayerHasRequiredProfessionSkill(skillID, reqRank)
   if not skillID or skillID <= 0 then return true end
   local minRank = (type(reqRank) == "number" and reqRank > 0) and reqRank or 1
@@ -176,6 +186,8 @@ local EVENT_QUEST_IDS = {
 
 local function IsQuestSeasonal(q)
   if EVENT_QUEST_IDS[q.id] then return true end
+  -- Profession categories have numbers in the event range (camping is -666)
+  if type(q.zoneOrSort) == "number" and PROFESSION_QUEST_SORT_IDS[q.zoneOrSort] then return false end
   if type(q.specialFlags) == "number" and bit.band(q.specialFlags, 32) ~= 0 then return true end
   if type(q.zoneOrSort) == "number" and (q.zoneOrSort == -22 or q.zoneOrSort <= -364) then return true end
   -- ForeverDB, when enabled, marks further "event only" quests.
@@ -340,6 +352,12 @@ local function IsQuestEligible(q, allowReturningPreQuests)
       return false
     end
     if type(q.level) == "number" and q.level >= 60 and (type(q.reqLevel) ~= "number" or q.reqLevel <= 1) and playerLevel < 55 then
+      return false
+    end
+
+    -- requiredSpell: positive = the spell must be known, negative = must not be known
+    local spell = tonumber(q.requiredSpell)
+    if spell and spell ~= 0 and PlayerKnowsSpell(math.abs(spell)) ~= (spell > 0) then
       return false
     end
 

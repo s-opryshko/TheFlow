@@ -70,6 +70,7 @@ local DEFAULTS = {
   showKilledEliteMobs = true,
   showUnkilledEliteMobs = true,
   autoSellJunk = true,
+  eliteAlert = true,
   ignoredByChar = {},
   bankSnapshots = {},
   inventorySnapshots = {},
@@ -288,6 +289,7 @@ local PROFESSION_QUEST_SORT_IDS = {
   [-24] = true, [-101] = true, [-121] = true, [-181] = true, [-182] = true,
   [-201] = true, [-264] = true, [-304] = true, [-324] = true, [-371] = true,
   [-373] = true,
+  [-666] = true, -- camping ("Camping 101")
 }
 
 

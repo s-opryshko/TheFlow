@@ -395,6 +395,8 @@ function Flow:RecordEliteMobUnit(unit)
   if not okName or IsSecretValue(unitName) then unitName = nil end
   local name = (unitName and unitName ~= "" and unitName) or DB:GetNpcName(npcID)
 
+  if self.AlertEliteUnit then self:AlertEliteUnit(unit, npcID, name) end
+
   local record = TheFlowDB.eliteMobCatalog[npcID]
   local changed = false
   if type(record) ~= "table" then
@@ -984,6 +986,85 @@ local function GetEliteMobMapPoints(npcID, mapID, spawnsOnly)
   eliteAreaCache[cacheKey] = cached
   return points, cached
 end
+
+-- Elite alert: only for a live mob whose nameplate the client is showing
+local ALERT_REARM = 60 -- seconds without its nameplate before the same mob is announced again
+local alertSeen = {}
+
+-- Stays on screen until closed: unlike the quest window it does not collapse or fade
+local alertWindow
+
+local function CreateEliteAlertWindow()
+  local frame = CreateFrame("Frame", "TheFlowEliteAlertFrame", UIParent, "BackdropTemplate")
+  frame:SetSize(280, 72)
+  frame:SetFrameStrata("HIGH")
+  frame:SetClampedToScreen(true)
+  frame:SetBackdrop(NS.BACKDROP)
+  frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+  frame:SetBackdropBorderColor(unpack(NS.BORDER))
+
+  local saved = TheFlowDB.eliteAlertPoint
+  if saved then
+    frame:SetPoint(saved[1], UIParent, saved[2], saved[3], saved[4])
+  else
+    frame:SetPoint("TOP", UIParent, "TOP", 0, -160)
+  end
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local point, _, relPoint, x, y = self:GetPoint()
+    TheFlowDB.eliteAlertPoint = { point, relPoint, x, y }
+  end)
+
+  frame.portrait = frame:CreateTexture(nil, "ARTWORK")
+  frame.portrait:SetSize(56, 56)
+  frame.portrait:SetPoint("LEFT", 8, 0)
+
+  frame.title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  frame.title:SetPoint("TOPLEFT", 72, -12)
+  frame.title:SetJustifyH("LEFT")
+
+  frame.name = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+  frame.name:SetPoint("TOPLEFT", frame.title, "BOTTOMLEFT", 0, -8)
+  frame.name:SetWidth(198)
+  frame.name:SetJustifyH("LEFT")
+
+  local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", 2, 2)
+  return frame
+end
+
+local function ShowEliteAlert(unit, name)
+  alertWindow = alertWindow or CreateEliteAlertWindow()
+  alertWindow.title:SetText(L.ELITE_ALERT_TITLE)
+  alertWindow.name:SetText(name)
+  -- taken now, while the nameplate still exists
+  pcall(SetPortraitTexture, alertWindow.portrait, unit)
+  alertWindow:Show()
+  if PlaySound then pcall(PlaySound, (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959, "Master") end
+  print("|cffffd100[The Flow]|r " .. string.format(L.ELITE_ALERT_SEEN, name))
+end
+
+function Flow:HideEliteAlert()
+  if alertWindow then alertWindow:Hide() end
+end
+
+function Flow:AlertEliteUnit(unit, npcID, name)
+  if not TheFlowDB.eliteAlert or unit:sub(1, 9) ~= "nameplate" then return end
+  local okDead, dead = pcall(UnitIsDead, unit)
+  local okFoe, foe = pcall(UnitCanAttack, "player", unit)
+  if not okDead or not okFoe or IsSecretValue(dead) or IsSecretValue(foe) or dead or not foe then return end
+  local now = GetTime()
+  local last = alertSeen[npcID]
+  alertSeen[npcID] = now
+  if not last or (now - last) > ALERT_REARM then
+    ShowEliteAlert(unit, name or ("NPC " .. npcID))
+  end
+end
+
 
 local function AreaDistance(a, x, y)
   local dx, dy = (a.x - x) / AREA_RADIUS_X, (a.y - y) / AREA_RADIUS_Y
