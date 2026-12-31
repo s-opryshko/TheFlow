@@ -102,6 +102,8 @@ function Flow:InitDB()
   -- Expand the quest list window by default on world entry
   TheFlowDB.collapsed = false
   TheFlowDB.autoCollapsed = false
+  -- windows still open after a loading screen count as newly opened
+  self.overlappingBlockers = nil
   if TheFlowDB.shown == nil then
     TheFlowDB.shown = true
   end

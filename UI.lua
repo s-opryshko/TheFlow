@@ -159,28 +159,30 @@ end
 -- Overlapping Blizzard panels collapse Flow without changing its anchor.
 function Flow:CheckOverlapAndAutoCollapse()
   if not self:IsShown() or not TheFlowDB.shown then
-    self.blockerActive = false
+    self.overlappingBlockers = nil
     return
   end
 
-  local blockingWindowOverlaps = next(GetOverlappingBlockingWindows()) ~= nil
-  if blockingWindowOverlaps then
-    if not self.blockerActive then
-      self.blockerActive = true
-      if not TheFlowDB.collapsed then
-        TheFlowDB.autoCollapsed = true
-        TheFlowDB.collapsed = true
-        self:ApplyCollapsedState()
-      end
+  -- Every newly opened window collapses Flow, also after it was expanded by hand
+  -- while another window was already open.
+  local previous = self.overlappingBlockers or {}
+  local overlapping = GetOverlappingBlockingWindows()
+  local opened = false
+  for frame in pairs(overlapping) do
+    if not previous[frame] then opened = true end
+  end
+
+  if opened then
+    if not TheFlowDB.collapsed then
+      TheFlowDB.autoCollapsed = true
+      TheFlowDB.collapsed = true
+      self:ApplyCollapsedState()
     end
-  else
-    self.blockerActive = false
-    if TheFlowDB.autoCollapsed then
-      TheFlowDB.autoCollapsed = false
-      if TheFlowDB.collapsed then
-        TheFlowDB.collapsed = false
-        self:ApplyCollapsedState()
-      end
+  elseif not next(overlapping) and TheFlowDB.autoCollapsed then
+    TheFlowDB.autoCollapsed = false
+    if TheFlowDB.collapsed then
+      TheFlowDB.collapsed = false
+      self:ApplyCollapsedState()
     end
   end
 end

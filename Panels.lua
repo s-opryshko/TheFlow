@@ -1474,3 +1474,175 @@ elseif GameTooltip and GameTooltip.HookScript then
   GameTooltip:HookScript("OnTooltipSetItem", function(tooltip) AddItemLines(tooltip) end)
   NS.Tooltip:HookScript("OnTooltipSetItem", function(tooltip) AddItemLines(tooltip) end)
 end
+
+-- ============================================================================
+-- Timed quests window: every accepted quest with a timer, until it is turned in
+-- ============================================================================
+do
+  local ROW_HEIGHT = 18
+  local window
+  local rows = {}
+
+  -- Log position, title, completion state (1 done, -1 failed) of an accepted quest
+  local function ReadLog()
+    local log = {}
+    local count = (GetNumQuestLogEntries and GetNumQuestLogEntries())
+      or (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetNumQuestLogEntries()) or 0
+    for index = 1, count do
+      if GetQuestLogTitle then
+        local title, _, _, isHeader, _, isComplete, _, questID = GetQuestLogTitle(index)
+        if not isHeader and questID and questID > 0 then
+          log[index] = { questID = questID, title = title, done = isComplete == 1 or isComplete == true, failed = isComplete == -1 }
+        end
+      else
+        local info = C_QuestLog.GetInfo(index)
+        if info and not info.isHeader and info.questID > 0 then
+          log[index] = { questID = info.questID, title = info.title,
+            done = C_QuestLog.IsComplete and C_QuestLog.IsComplete(info.questID),
+            failed = C_QuestLog.IsFailed and C_QuestLog.IsFailed(info.questID) }
+        end
+      end
+    end
+    return log
+  end
+
+  -- questID -> seconds left, from whichever timer API the client has
+  local function ReadTimers(log)
+    local timers = {}
+    if GetQuestTimers and GetQuestIndexForTimer then
+      for i, seconds in ipairs({ GetQuestTimers() }) do
+        local entry = log[GetQuestIndexForTimer(i) or 0]
+        if entry then timers[entry.questID] = tonumber(seconds) end
+      end
+    end
+    if C_QuestLog and C_QuestLog.GetTimeAllowed then
+      for _, entry in pairs(log) do
+        local total, elapsed = C_QuestLog.GetTimeAllowed(entry.questID)
+        if total and elapsed and total > 0 and not timers[entry.questID] then
+          timers[entry.questID] = math.max(0, total - elapsed)
+        end
+      end
+    end
+    return timers
+  end
+
+  local function IsStillAccepted(questID, inLog)
+    if inLog then return true end
+    -- also true for quests under a collapsed header of the quest log
+    return C_QuestLog and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(questID) or false
+  end
+
+  local function CreateWindow()
+    local frame = CreateFrame("Frame", "TheFlowTimerFrame", UIParent, "BackdropTemplate")
+    frame:SetWidth(280)
+    frame:SetFrameStrata("MEDIUM")
+    frame:SetClampedToScreen(true)
+    frame:SetBackdrop(NS.BACKDROP)
+    frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+    frame:SetBackdropBorderColor(unpack(NS.BORDER))
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    frame.header = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    frame.header:SetPoint("TOPLEFT", 8, -8)
+    frame.header:SetText(L.TIMED_QUESTS)
+    frame:Hide()
+    return frame
+  end
+
+  local function GetRow(index)
+    local row = rows[index]
+    if row then return row end
+    row = {}
+    local y = -8 - ROW_HEIGHT * index
+    row.time = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.time:SetPoint("TOPRIGHT", -8, y)
+    row.time:SetJustifyH("RIGHT")
+    row.name = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.name:SetPoint("TOPLEFT", 8, y)
+    row.name:SetWidth(190)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+    rows[index] = row
+    return row
+  end
+
+  local function FormatTime(seconds)
+    seconds = math.floor(seconds)
+    if seconds >= 3600 then
+      return string.format("%d:%02d:%02d", math.floor(seconds / 3600), math.floor(seconds / 60) % 60, seconds % 60)
+    end
+    return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
+  end
+
+  local function Update()
+    if not TheFlowDB then return end
+    local log = ReadLog()
+    local timers = ReadTimers(log)
+    local byID = {}
+    for _, entry in pairs(log) do byID[entry.questID] = entry end
+
+    -- Remembered per character: a finished quest may lose its timer before turn-in
+    TheFlowDB.timedByChar = TheFlowDB.timedByChar or {}
+    local key = NS.GetCurrentCharacterKey()
+    local tracked = TheFlowDB.timedByChar[key] or {}
+    TheFlowDB.timedByChar[key] = tracked
+    for questID in pairs(timers) do
+      tracked[questID] = tracked[questID] or byID[questID].title
+    end
+
+    local list = {}
+    for questID, title in pairs(tracked) do
+      if IsStillAccepted(questID, byID[questID]) then
+        local entry = byID[questID] or {}
+        list[#list + 1] = { title = title, seconds = timers[questID], done = entry.done, failed = entry.failed }
+      else
+        tracked[questID] = nil
+      end
+    end
+
+    if #list == 0 then
+      if window then window:Hide() end
+      return
+    end
+    table.sort(list, function(a, b)
+      local x, y = a.seconds or math.huge, b.seconds or math.huge
+      if x ~= y then return x < y end
+      return a.title < b.title
+    end)
+
+    window = window or CreateWindow()
+    for i, item in ipairs(list) do
+      local row = GetRow(i)
+      row.name:SetText(item.title)
+      if item.failed then
+        row.time:SetText("|cffff3333" .. NS.L_FAILED_LABEL .. "|r")
+      elseif item.seconds then
+        local color = item.seconds < 60 and "|cffff3333" or "|cffffffff"
+        row.time:SetText(color .. FormatTime(item.seconds) .. "|r")
+      else
+        row.time:SetText(item.done and ("|cff34d399" .. L.TIMER_DONE .. "|r") or "-")
+      end
+      row.name:Show()
+      row.time:Show()
+    end
+    for i = #list + 1, #rows do
+      rows[i].name:Hide()
+      rows[i].time:Hide()
+    end
+    window:SetHeight(16 + ROW_HEIGHT * (#list + 1))
+
+    -- Each new appearance starts beside the quest window, wherever it was dragged before
+    if not window:IsShown() then
+      window:ClearAllPoints()
+      window:SetPoint("TOPLEFT", Flow, "TOPRIGHT", 6, 0)
+      window:Show()
+    end
+  end
+
+  if C_Timer and C_Timer.NewTicker then
+    C_Timer.NewTicker(0.5, Update)
+  end
+end
