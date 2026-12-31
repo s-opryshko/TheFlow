@@ -69,6 +69,12 @@ local function IsForbiddenFrame(f)
   return false
 end
 
+-- Esc closes the named frame, the way it closes the game's own windows
+local function CloseOnEscape(name)
+  if UISpecialFrames then table.insert(UISpecialFrames, name) end
+end
+NS.CloseOnEscape = CloseOnEscape
+
 local function SafeIsShown(f)
   if type(f) ~= "table" or type(f.IsShown) ~= "function" then return false end
   if IsForbiddenFrame(f) then return false end
@@ -995,6 +1001,7 @@ local alertSeen = {}
 
 -- Stays on screen until closed: unlike the quest window it does not collapse or fade
 local alertWindow
+local alertWanted = false
 
 local function CreateEliteAlertWindow()
   local frame = CreateFrame("Frame", "TheFlowEliteAlertFrame", UIParent, "BackdropTemplate")
@@ -1036,6 +1043,23 @@ local function CreateEliteAlertWindow()
 
   local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", 2, 2)
+  close:SetScript("OnClick", function()
+    alertWanted = false
+    frame:Hide()
+  end)
+
+  -- The game also closes "Esc" windows when it opens some of its panels; come back then
+  frame:SetScript("OnHide", function(self)
+    if not alertWanted or self:IsShown() then return end
+    if IsKeyDown and IsKeyDown("ESCAPE") then
+      alertWanted = false
+    elseif C_Timer and C_Timer.After then
+      C_Timer.After(0, function()
+        if alertWanted then self:Show() end
+      end)
+    end
+  end)
+  CloseOnEscape("TheFlowEliteAlertFrame")
   return frame
 end
 
@@ -1045,12 +1069,14 @@ local function ShowEliteAlert(unit, name)
   alertWindow.name:SetText(name)
   -- taken now, while the nameplate still exists
   pcall(SetPortraitTexture, alertWindow.portrait, unit)
+  alertWanted = true
   alertWindow:Show()
   if PlaySound then pcall(PlaySound, (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959, "Master") end
   print("|cffffd100[The Flow]|r " .. string.format(L.ELITE_ALERT_SEEN, name))
 end
 
 function Flow:HideEliteAlert()
+  alertWanted = false
   if alertWindow then alertWindow:Hide() end
 end
 
@@ -1244,6 +1270,7 @@ local function HideEliteMobPinTooltip()
 end
 
 function Flow:UpdateEliteMobMarkers()
+  if self.SyncEliteTableZone then self:SyncEliteTableZone() end
   HideEliteMobHoverSpawns()
   local canvas = GetWorldMapCanvas()
   if not canvas or IsForbiddenFrame(canvas) or not canvas.GetWidth then
@@ -1349,6 +1376,17 @@ function Flow:UpdateEliteMobMarkers()
       marker.tex = tex
       marker:SetScript("OnEnter", ShowEliteMobPinTooltip)
       marker:SetScript("OnLeave", HideEliteMobPinTooltip)
+      marker:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      marker:SetScript("OnClick", function(pin, mouseButton)
+        local npcID = pin.npcID
+        HideEliteMobPinTooltip()
+        if mouseButton == "RightButton" then
+          Flow:SetEliteMobFilter(nil)
+        else
+          Flow:SetEliteMobFilter(npcID)
+          Flow:ShowEliteMobTable()
+        end
+      end)
       eliteMapMarkers[markerIndex] = marker
     end
     marker.npcID = entry.npcID
@@ -1484,18 +1522,12 @@ local function EnsureMapHooks()
       Flow:UpdateEliteMobMarkers()
     end)
     WorldMapFrame:HookScript("OnHide", function()
-      Flow.focusedEliteMobNpcID = nil
-      Flow.focusedEliteMobMapID = nil
       HideEliteMobPinTooltip()
       Flow.giverQuest = nil
       Flow:UpdateGiverHighlight()
     end)
     if WorldMapFrame.SetMapID then
-      hooksecurefunc(WorldMapFrame, "SetMapID", function(_, newMapID)
-        if Flow.focusedEliteMobNpcID and Flow.focusedEliteMobMapID and newMapID and newMapID ~= Flow.focusedEliteMobMapID then
-          Flow.focusedEliteMobNpcID = nil
-          Flow.focusedEliteMobMapID = nil
-        end
+      hooksecurefunc(WorldMapFrame, "SetMapID", function()
         Flow:ApplyBlizzardAreaHighlightSetting()
         Flow:UpdateEliteMobMarkers()
         Flow:UpdateGiverHighlight()
@@ -1503,13 +1535,6 @@ local function EnsureMapHooks()
     end
     if WorldMapFrame.OnMapChanged then
       hooksecurefunc(WorldMapFrame, "OnMapChanged", function()
-        if Flow.focusedEliteMobNpcID and Flow.focusedEliteMobMapID and WorldMapFrame.GetMapID then
-          local okMap, curMapID = pcall(WorldMapFrame.GetMapID, WorldMapFrame)
-          if okMap and curMapID and curMapID ~= Flow.focusedEliteMobMapID then
-            Flow.focusedEliteMobNpcID = nil
-            Flow.focusedEliteMobMapID = nil
-          end
-        end
         Flow:ApplyBlizzardAreaHighlightSetting()
         Flow:UpdateEliteMobMarkers()
         Flow:UpdateGiverHighlight()
@@ -3106,6 +3131,7 @@ function Flow:ShowQuestRecord(questID)
     eb:SetAutoFocus(false)
     eb:SetScript("OnEscapePressed", function() inf:Hide() end)
     inf.editBox = eb
+    CloseOnEscape("TheFlowInspectFrame")
     self.inspectFrame = inf
   end
 
@@ -3348,6 +3374,7 @@ function Flow:ToggleDungeonSearchFrame()
       frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
       frame:SetBackdropBorderColor(unpack(NS.BORDER))
     end
+    CloseOnEscape("TheFlowDungeonSearchFrame")
     frame:Hide()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")

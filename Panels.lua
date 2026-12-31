@@ -21,6 +21,12 @@ local characterLayoutInitialized = NS.characterLayoutInitialized
 -- ============================================================================
 
 local function GetEliteMobFilterZone(frame)
+  local mapID = frame and frame.followMapID
+  if mapID then
+    local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
+    local areaID = DB:GetAreaID(mapID)
+    return (areaID and areaID > 0) and areaID or nil, mapID, info and info.name
+  end
   local selectedAreaID = frame and tonumber(frame.selectedZoneAreaID) or 0
   if selectedAreaID > 0 then
     return selectedAreaID, DB:GetUiMapID(selectedAreaID), DB:GetZoneDisplayName(selectedAreaID, DB:GetUiMapID(selectedAreaID))
@@ -60,9 +66,61 @@ local function IsNpcInZone(npcID, targetAreaID, targetUiMapID)
   return false
 end
 
+-- Show only this mob in the table and on the map; nil shows everyone again
+function Flow:SetEliteMobFilter(npcID)
+  self.focusedEliteMobNpcID = npcID
+  if self.eliteMobFrame then
+    self.eliteMobFrame.page = 1
+    if self.eliteMobFrame:IsShown() then self:RenderEliteMobTable() end
+  end
+  self:UpdateEliteMobMarkers()
+end
+
+local function ShownWorldMapID()
+  if not WorldMapFrame or IsForbiddenFrame(WorldMapFrame) or not SafeIsShown(WorldMapFrame) then return nil end
+  local ok, mapID = pcall(WorldMapFrame.GetMapID, WorldMapFrame)
+  return ok and mapID or nil
+end
+
+-- Opening from the map: the table then lists whatever zone the map shows
+function Flow:ShowEliteMobTable()
+  if self.eliteMobFrame and self.eliteMobFrame:IsShown() then return end
+  self:ToggleEliteMobTable()
+  local frame = self.eliteMobFrame
+  frame.followMapID = ShownWorldMapID()
+  frame.selectedZoneAreaID = 0
+  frame.page = 1
+  self:RenderEliteMobTable()
+end
+
+function Flow:SyncEliteTableZone()
+  local mapID = ShownWorldMapID()
+  if not mapID or mapID == self.lastEliteMapID then return end
+  local zoneChanged = self.lastEliteMapID ~= nil
+  self.lastEliteMapID = mapID
+
+  local frame = self.eliteMobFrame
+  if frame and frame.followMapID then
+    frame.followMapID = mapID
+    frame.page = 1
+  end
+  -- Browsing to another zone drops the one-mob filter and the name search;
+  -- not when the map moved only to show the mob just picked in the table
+  if zoneChanged and not self.focusingEliteMob then
+    self.focusedEliteMobNpcID = nil
+    if frame and frame.searchBox then
+      frame.searchBox:SetText("")
+      frame.searchBox:ClearFocus()
+      frame.page = 1
+    end
+  end
+  if frame and frame:IsShown() then self:RenderEliteMobTable() end
+end
+
 function Flow:FocusEliteMobOnMap(npcID)
   if type(npcID) ~= "number" then return end
-  self.focusedEliteMobNpcID = npcID
+  local tableWasShown = self.eliteMobFrame and self.eliteMobFrame:IsShown()
+  self:SetEliteMobFilter(npcID)
 
   local targetMapID = nil
   local spawns = DB:GetNpcSpawns(npcID)
@@ -89,8 +147,7 @@ function Flow:FocusEliteMobOnMap(npcID)
   if not targetMapID then
     targetMapID = preferredMapID
   end
-  self.focusedEliteMobMapID = targetMapID
-
+  self.focusingEliteMob = true
   if ToggleWorldMap and not SafeIsShown(WorldMapFrame) then
     pcall(ToggleWorldMap)
   elseif WorldMapFrame and not IsForbiddenFrame(WorldMapFrame) and WorldMapFrame.Show then
@@ -102,6 +159,10 @@ function Flow:FocusEliteMobOnMap(npcID)
       pcall(WorldMapFrame.SetMapID, WorldMapFrame, targetMapID)
     end
   end
+  self:SyncEliteTableZone()
+  self.focusingEliteMob = false
+  -- opening the map may have closed the table together with other "Esc" windows
+  if tableWasShown then self.eliteMobFrame:Show() end
   self:UpdateEliteMobMarkers()
 end
 
@@ -161,6 +222,16 @@ function Flow:PreloadElitePortraits()
   requestBatch()
 end
 
+-- Lower case including Cyrillic, which string.lower leaves alone
+local function FoldCase(text)
+  return (text:lower():gsub("\208([\129\144-\175])", function(c)
+    local b = c:byte()
+    if b == 129 then return "\209\145" end
+    if b < 160 then return "\208" .. string.char(b + 32) end
+    return "\209" .. string.char(b - 32)
+  end))
+end
+
 function Flow:RenderEliteMobTable()
   local frame = self.eliteMobFrame
   if not frame then return end
@@ -178,13 +249,14 @@ function Flow:RenderEliteMobTable()
   local targetAreaID, targetUiMapID, zoneName = GetEliteMobFilterZone(frame)
   if frame.zoneDropdown and UIDropDownMenu_SetText then
     local selectedAreaID = tonumber(frame.selectedZoneAreaID) or 0
-    if selectedAreaID > 0 then
+    if selectedAreaID > 0 or frame.followMapID then
       UIDropDownMenu_SetText(frame.zoneDropdown, zoneName or L.CURRENT_ZONE)
     else
       UIDropDownMenu_SetText(frame.zoneDropdown, L.CURRENT_ZONE)
     end
   end
 
+  local search = FoldCase(strtrim(frame.searchBox and frame.searchBox:GetText() or ""))
   local mobs = {}
   for npcID, record in pairs(TheFlowDB.eliteMobCatalog or {}) do
     if type(npcID) == "number" and type(record) == "table" then
@@ -197,7 +269,18 @@ function Flow:RenderEliteMobTable()
       end
       local isKilled = (record.killed == true)
       local passesFilter = (isKilled and showKilled) or ((not isKilled) and showUnkilled)
-      if IsDragonRank(rank) and IsNpcHostileToPlayer(npcID) and passesFilter and IsNpcInZone(npcID, targetAreaID, targetUiMapID) then
+      local focused = self.focusedEliteMobNpcID
+      local listed
+      if focused then
+        listed = (npcID == focused)
+      elseif search ~= "" then
+        -- a name search looks through every zone
+        local name = record.name or DB:GetNpcName(npcID)
+        listed = passesFilter and name ~= nil and FoldCase(name):find(search, 1, true) ~= nil
+      else
+        listed = passesFilter and IsNpcInZone(npcID, targetAreaID, targetUiMapID)
+      end
+      if IsDragonRank(rank) and IsNpcHostileToPlayer(npcID) and listed then
         local npcInfo = DB:GetNpcInfo(npcID)
         mobs[#mobs + 1] = {
           npcID = npcID,
@@ -247,7 +330,7 @@ end
 function Flow:ToggleEliteMobTable()
   if not self.eliteMobFrame then
     local frame = CreateFrame("Frame", "TheFlowEliteMobFrame", UIParent, "BackdropTemplate")
-    frame:SetSize(510, 554)
+    frame:SetSize(510, 582)
     frame:SetPoint("CENTER")
     frame:SetFrameStrata("FULLSCREEN_DIALOG")
     frame:SetClampedToScreen(true)
@@ -262,6 +345,7 @@ function Flow:ToggleEliteMobTable()
       frame:SetBackdropBorderColor(unpack(NS.BORDER))
     end
     frame:Hide()
+    NS.CloseOnEscape("TheFlowEliteMobFrame")
     frame.selectedZoneAreaID = 0
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -276,11 +360,11 @@ function Flow:ToggleEliteMobTable()
     zoneLabel:SetText(L.ZONE_LABEL)
 
     local levelHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    levelHeader:SetPoint("TOPLEFT", 68, -60)
+    levelHeader:SetPoint("TOPLEFT", 68, -88)
     levelHeader:SetText("|cff9ca3af" .. (L.ELITE_MOBS_LEVEL or "Lvl") .. "|r")
 
     local nameHeader = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    nameHeader:SetPoint("TOPLEFT", 118, -60)
+    nameHeader:SetPoint("TOPLEFT", 118, -88)
     nameHeader:SetText("|cff9ca3af" .. (L.ELITE_MOBS_NAME or "Name") .. "|r")
 
     local zoneDropdown = CreateFrame("Frame", "TheFlowEliteMobZoneDropdown", frame, "UIDropDownMenuTemplate")
@@ -292,9 +376,10 @@ function Flow:ToggleEliteMobTable()
       if level ~= 1 then return end
       local info = UIDropDownMenu_CreateInfo()
       info.text = L.CURRENT_ZONE
-      info.checked = (tonumber(frame.selectedZoneAreaID) or 0) <= 0
+      info.checked = not frame.followMapID and (tonumber(frame.selectedZoneAreaID) or 0) <= 0
       info.func = function()
         frame.selectedZoneAreaID = 0
+        frame.followMapID = nil
         frame.page = 1
         Flow.focusedEliteMobNpcID = nil
         Flow:RenderEliteMobTable()
@@ -309,6 +394,7 @@ function Flow:ToggleEliteMobTable()
         info.checked = tonumber(frame.selectedZoneAreaID) == areaID
         info.func = function()
           frame.selectedZoneAreaID = areaID
+          frame.followMapID = nil
           frame.page = 1
           Flow.focusedEliteMobNpcID = nil
           Flow:RenderEliteMobTable()
@@ -317,6 +403,28 @@ function Flow:ToggleEliteMobTable()
         UIDropDownMenu_AddButton(info, level)
       end
     end)
+
+    local searchLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    searchLabel:SetPoint("TOPLEFT", 14, -66)
+    searchLabel:SetText(L.ELITE_MOBS_SEARCH)
+
+    local searchBox = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    searchBox:SetSize(240, 20)
+    searchBox:SetPoint("LEFT", searchLabel, "RIGHT", 12, 0)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetScript("OnEscapePressed", searchBox.ClearFocus)
+    searchBox:SetScript("OnEnterPressed", searchBox.ClearFocus)
+    searchBox:SetScript("OnTextChanged", function(_, userInput)
+      if not userInput then return end
+      frame.page = 1
+      -- typing replaces the one-mob filter
+      if Flow.focusedEliteMobNpcID then
+        Flow:SetEliteMobFilter(nil)
+      else
+        Flow:RenderEliteMobTable()
+      end
+    end)
+    frame.searchBox = searchBox
 
     local unkilledFilterBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     unkilledFilterBtn:SetSize(102, 22)
@@ -345,7 +453,7 @@ function Flow:ToggleEliteMobTable()
     frame.rows = {}
     for i = 1, 10 do
       local row = CreateFrame("Frame", nil, frame)
-      row:SetPoint("TOPLEFT", 14, -70 - (i - 1) * 44)
+      row:SetPoint("TOPLEFT", 14, -98 - (i - 1) * 44)
       row:SetSize(482, 42)
 
       local portraitBg = row:CreateTexture(nil, "BACKGROUND")
@@ -376,8 +484,11 @@ function Flow:ToggleEliteMobTable()
       local hl = selectBtn:CreateTexture(nil, "HIGHLIGHT")
       hl:SetAllPoints()
       hl:SetColorTexture(1, 0.82, 0.15, 0.12)
-      selectBtn:SetScript("OnClick", function()
-        if row.npcID then
+      selectBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      selectBtn:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "RightButton" then
+          Flow:SetEliteMobFilter(nil)
+        elseif row.npcID then
           Flow:FocusEliteMobOnMap(row.npcID)
         end
       end)
@@ -443,6 +554,7 @@ function Flow:ToggleEliteMobTable()
   if self.eliteMobFrame:IsShown() then
     self.eliteMobFrame:Hide()
   else
+    self.eliteMobFrame.followMapID = nil
     self.eliteMobFrame:Show()
     self:RenderEliteMobTable()
   end
@@ -469,6 +581,7 @@ local function InitSettings()
     opts:SetBackdropBorderColor(unpack(NS.BORDER))
   end
   opts:Hide()
+  NS.CloseOnEscape("TheFlowSettingsFrame")
   Flow.settingsFrame = opts
 
   local title = opts:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -880,6 +993,7 @@ end
 local function EnsureBankSnapshotFrame()
   if bankSnapshotFrame then return end
   local frame = CreateFrame("Frame", "TheFlowBankSnapshotFrame", UIParent, "BackdropTemplate")
+  NS.CloseOnEscape("TheFlowBankSnapshotFrame")
   frame:SetSize(442, 450)
   frame:SetPoint("CENTER")
   frame:SetFrameStrata("DIALOG")
@@ -1482,6 +1596,7 @@ do
   local ROW_HEIGHT = 18
   local window
   local rows = {}
+  local dismissed -- quest IDs that were listed when Esc closed the window
 
   -- Log position, title, completion state (1 done, -1 failed) of an accepted quest
   local function ReadLog()
@@ -1549,6 +1664,15 @@ do
     frame.header:SetPoint("TOPLEFT", 8, -8)
     frame.header:SetText(L.TIMED_QUESTS)
     frame:Hide()
+    frame:SetScript("OnHide", function(self)
+      if not self:IsShown() and IsKeyDown and IsKeyDown("ESCAPE") then
+        dismissed = {}
+        for questID in pairs(TheFlowDB.timedByChar[NS.GetCurrentCharacterKey()] or {}) do
+          dismissed[questID] = true
+        end
+      end
+    end)
+    NS.CloseOnEscape("TheFlowTimerFrame")
     return frame
   end
 
@@ -1597,13 +1721,19 @@ do
     for questID, title in pairs(tracked) do
       if IsStillAccepted(questID, byID[questID]) then
         local entry = byID[questID] or {}
-        list[#list + 1] = { title = title, seconds = timers[questID], done = entry.done, failed = entry.failed }
+        list[#list + 1] = { questID = questID, title = title, seconds = timers[questID], done = entry.done, failed = entry.failed }
       else
         tracked[questID] = nil
       end
     end
 
-    if #list == 0 then
+    if dismissed then
+      for _, item in ipairs(list) do
+        if not dismissed[item.questID] then dismissed = nil break end
+      end
+    end
+
+    if #list == 0 or dismissed then
       if window then window:Hide() end
       return
     end
