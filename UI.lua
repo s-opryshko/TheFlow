@@ -82,8 +82,16 @@ local function SafeIsShown(f)
   return ok and shown and true or false
 end
 
-local function FramesOverlap(frameA, frameB)
-  if not SafeIsShown(frameA) or not SafeIsShown(frameB) then
+-- IsShown stays true for children of a closed window (the mail inbox, for one)
+local function IsOnScreen(f)
+  if not SafeIsShown(f) or type(f.IsVisible) ~= "function" then return false end
+  local ok, visible = pcall(f.IsVisible, f)
+  return ok and visible and true or false
+end
+
+-- heightA replaces the height of frameA, measured down from its top
+local function FramesOverlap(frameA, frameB, heightA)
+  if not SafeIsShown(frameA) or not IsOnScreen(frameB) then
     return false
   end
   local okA, lA, rA, tA, bA = pcall(function()
@@ -97,6 +105,7 @@ local function FramesOverlap(frameA, frameB)
   end
   local scaleA = (type(frameA.GetEffectiveScale) == "function" and pcall(frameA.GetEffectiveScale, frameA) and frameA:GetEffectiveScale()) or 1
   local scaleB = (type(frameB.GetEffectiveScale) == "function" and pcall(frameB.GetEffectiveScale, frameB) and frameB:GetEffectiveScale()) or 1
+  if heightA then bA = tA - heightA end
   lA, rA, tA, bA = lA * scaleA, rA * scaleA, tA * scaleA, bA * scaleA
   lB, rB, tB, bB = lB * scaleB, rB * scaleB, tB * scaleB, bB * scaleB
 
@@ -124,40 +133,82 @@ local OVERLAP_WATCH_FRAMES = {
   "HelpFrame", "InspectFrame", "ChannelFrame", "ReforgingFrame", "WardrobeFrame",
 }
 
--- never treated as a blocking window (Flow itself opens the world map)
-local OVERLAP_WATCH_EXCLUDE = {
-  WorldMapFrame = true,
-  TheFlowFrame = true,
-}
+-- The game's own map is never treated as a blocking window (Flow itself opens it).
+-- Leatrix Maps turns it into a movable window with the quest log beside it, which
+-- is watched like any other.
+local function IsLeatrixMapsLoaded()
+  local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+  return isLoaded and isLoaded("Leatrix_Maps") and true or false
+end
+
+-- Leatrix windows (its map among them) must lie above Flow's, so with Leatrix
+-- loaded every Flow window goes to a low strata. Secondary windows get a higher
+-- level there, to stay above the quest window.
+function NS.SetWindowStrata(frame, strata, secondary)
+  local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+  if isLoaded and (isLoaded("Leatrix_Maps") or isLoaded("Leatrix_Plus")) then
+    frame:SetFrameStrata("LOW")
+    if secondary then frame:SetFrameLevel(100) end
+  else
+    frame:SetFrameStrata(strata)
+  end
+end
+
+local function IsExcludedFromOverlap(name)
+  if name == "TheFlowFrame" then return true end
+  return name == "WorldMapFrame" and not IsLeatrixMapsLoaded()
+end
+
+-- Windows that cover the place of the expanded Flow window, whether or not it is
+-- collapsed right now
+-- Calls visit(name) for every window worth watching: the list above, Blizzard's
+-- panels, the bags, and whatever closes on Esc, which is how other addons' windows
+-- usually register themselves
+local function ForEachWatchedName(visit)
+  for _, name in ipairs(OVERLAP_WATCH_FRAMES) do visit(name) end
+  for name in pairs(type(_G.UIPanelWindows) == "table" and _G.UIPanelWindows or {}) do visit(name) end
+  if IsLeatrixMapsLoaded() then
+    visit("WorldMapFrame")
+    visit("QuestMapFrame")
+  end
+  for i = 1, 13 do visit("ContainerFrame" .. i) end
+  visit("ContainerFrameCombinedBags")
+  for _, name in ipairs(UISpecialFrames or {}) do
+    -- not our own windows, and not drop-down menus (Flow's zone list opens over it)
+    if type(name) == "string" and not name:find("^TheFlow") and not name:find("DropDown") then
+      visit(name)
+    end
+  end
+end
+
+-- Some addons list an invisible full-screen frame only to catch Esc
+local function CoversWholeScreen(frame)
+  local ok, w, h, scale = pcall(function()
+    return frame:GetWidth(), frame:GetHeight(), frame:GetEffectiveScale()
+  end)
+  if not ok or not w or not h then return false end
+  local screenScale = UIParent:GetEffectiveScale()
+  return w * scale >= UIParent:GetWidth() * screenScale * 0.9
+    and h * scale >= UIParent:GetHeight() * screenScale * 0.9
+end
 
 local function GetOverlappingBlockingWindows()
   local overlapping, seen = {}, {}
+  local height = TheFlowDB.collapsed and Flow.expandedHeight or nil
   local function addIfOverlapping(frame)
     if frame and not seen[frame] then
       seen[frame] = true
-      if FramesOverlap(Flow, frame) then
+      if FramesOverlap(Flow, frame, height) and not CoversWholeScreen(frame) then
         overlapping[frame] = true
       end
     end
   end
 
-  for _, name in ipairs(OVERLAP_WATCH_FRAMES) do
-    if not OVERLAP_WATCH_EXCLUDE[name] then
+  ForEachWatchedName(function(name)
+    if type(name) == "string" and not IsExcludedFromOverlap(name) then
       addIfOverlapping(_G[name])
     end
-  end
-  if type(_G.UIPanelWindows) == "table" then
-    for name in pairs(_G.UIPanelWindows) do
-      if type(name) == "string" and not OVERLAP_WATCH_EXCLUDE[name] then
-        addIfOverlapping(_G[name])
-      end
-    end
-  end
-  for frame in pairs(Flow.overlappingBlockers or {}) do
-    if SafeIsShown(frame) then
-      overlapping[frame] = true
-    end
-  end
+  end)
   Flow.overlappingBlockers = overlapping
   return overlapping
 end
@@ -172,6 +223,7 @@ function Flow:CheckOverlapAndAutoCollapse()
   -- Every newly opened window collapses Flow, also after it was expanded by hand
   -- while another window was already open.
   local previous = self.overlappingBlockers or {}
+  if not TheFlowDB.collapsed then self.expandedHeight = self:GetHeight() end
   local overlapping = GetOverlappingBlockingWindows()
   local opened = false
   for frame in pairs(overlapping) do
@@ -196,7 +248,7 @@ end
 local overlapHooked = {}
 local function EnsureOverlapHooks()
   local function hookByName(name)
-    if overlapHooked[name] or OVERLAP_WATCH_EXCLUDE[name] then return end
+    if overlapHooked[name] or IsExcludedFromOverlap(name) then return end
     local f = _G[name]
     if type(f) == "table" and not IsForbiddenFrame(f) and type(f.HookScript) == "function" then
       overlapHooked[name] = true
@@ -206,12 +258,9 @@ local function EnsureOverlapHooks()
       end)
     end
   end
-  for _, name in ipairs(OVERLAP_WATCH_FRAMES) do hookByName(name) end
-  if type(_G.UIPanelWindows) == "table" then
-    for name in pairs(_G.UIPanelWindows) do
-      if type(name) == "string" then hookByName(name) end
-    end
-  end
+  ForEachWatchedName(function(name)
+    if type(name) == "string" then hookByName(name) end
+  end)
 end
 
 local function GetWorldMapCanvas()
@@ -1006,7 +1055,7 @@ local alertWanted = false
 local function CreateEliteAlertWindow()
   local frame = CreateFrame("Frame", "TheFlowEliteAlertFrame", UIParent, "BackdropTemplate")
   frame:SetSize(280, 72)
-  frame:SetFrameStrata("HIGH")
+  NS.SetWindowStrata(frame, "HIGH", true)
   frame:SetClampedToScreen(true)
   frame:SetBackdrop(NS.BACKDROP)
   frame:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
@@ -2005,7 +2054,7 @@ function Flow:CreateUI()
   self.uiCreated = true
 
   self:SetSize(WINDOW_WIDTH, 280)
-  self:SetFrameStrata("DIALOG")
+  NS.SetWindowStrata(self, "DIALOG", false)
   self:SetClampedToScreen(true)
   self:ClearAllPoints()
   if TheFlowDB.userMoved then
@@ -3104,7 +3153,7 @@ function Flow:ShowQuestRecord(questID)
     local inf = CreateFrame("Frame", "TheFlowInspectFrame", UIParent, "BackdropTemplate")
     inf:SetSize(410, 230)
     inf:SetPoint("CENTER", UIParent, "CENTER", 0, -40)
-    inf:SetFrameStrata("FULLSCREEN_DIALOG")
+    NS.SetWindowStrata(inf, "FULLSCREEN_DIALOG", true)
     inf:SetClampedToScreen(true)
     inf:SetMovable(true)
     inf:EnableMouse(true)
@@ -3362,7 +3411,7 @@ function Flow:ToggleDungeonSearchFrame()
     local frame = CreateFrame("Frame", "TheFlowDungeonSearchFrame", UIParent, "BackdropTemplate")
     frame:SetSize(280, 320)
     frame:SetPoint("CENTER")
-    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    NS.SetWindowStrata(frame, "FULLSCREEN_DIALOG", true)
     frame:SetClampedToScreen(true)
     frame:SetMovable(true)
     frame:EnableMouse(true)
