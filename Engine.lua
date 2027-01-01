@@ -874,6 +874,7 @@ local function BuildQuestObjectivesList(q, status)
 end
 
 local zoneQuestCache = {}
+local emptyZoneScans = {}
 
 local questMobSetCache = {}
 -- Collect area coordinates for unavailable-yet (chain-locked) quests of a chain
@@ -984,6 +985,7 @@ end
 
 function Flow:ClearZoneCache()
   wipe(zoneQuestCache)
+  wipe(emptyZoneScans)
 end
 
 local function BuildGroupKey(members)
@@ -1570,7 +1572,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   local cacheKey = tostring(targetAreaID or 0) .. ":" .. tostring(targetUiMapID or 0)
   local cachedCandidateIDs = zoneQuestCache[cacheKey]
 
-  if not cachedCandidateIDs or #cachedCandidateIDs == 0 then
+  if not cachedCandidateIDs then
     cachedCandidateIDs = {}
     for _, questID in ipairs(allIDs) do
       local q = DB:GetQuest(questID)
@@ -1588,8 +1590,15 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
         end
       end
     end
-    if #allIDs > 0 and #cachedCandidateIDs > 0 then
-      zoneQuestCache[cacheKey] = cachedCandidateIDs
+    -- A zone without quests (the Deeprun Tram) must be remembered too, or the whole
+    -- database is scanned again on every refresh. The first empty result is not
+    -- trusted, in case the data was still loading.
+    if #allIDs > 0 then
+      if #cachedCandidateIDs > 0 or emptyZoneScans[cacheKey] then
+        zoneQuestCache[cacheKey] = cachedCandidateIDs
+      else
+        emptyZoneScans[cacheKey] = true
+      end
     end
   end
 

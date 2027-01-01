@@ -1104,6 +1104,32 @@ function Flow:StartInitialLoadSpin()
   self:Refresh(true, true)
 end
 
+-- The timed refresh only matters when the player has moved (quest and zone changes
+-- come as events), and it must not stutter the game where a rebuild is expensive.
+local FULL_REFRESH_INTERVAL = 30
+local SLOW_REFRESH_MS = 50
+local lastSignature, lastRefreshAt, lastRefreshMs = nil, 0, 0
+
+local function PlayerSignature()
+  local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+  if not pos then return tostring(mapID) end
+  local x, y = pos:GetXY()
+  return string.format("%d:%.3f:%.3f", mapID, x, y)
+end
+
+local function TimedRefresh(flow)
+  local signature, now = PlayerSignature(), GetTime()
+  if now - lastRefreshAt < FULL_REFRESH_INTERVAL
+    and (signature == lastSignature or lastRefreshMs > SLOW_REFRESH_MS) then
+    return
+  end
+  local started = debugprofilestop and debugprofilestop() or 0
+  flow:Refresh(false, false)
+  lastRefreshMs = debugprofilestop and (debugprofilestop() - started) or 0
+  lastSignature, lastRefreshAt = signature, now
+end
+
 Flow:SetScript("OnUpdate", function(self, elapsed)
   overlapCheckTimer = overlapCheckTimer + elapsed
   if overlapCheckTimer >= 0.20 then
@@ -1144,7 +1170,7 @@ Flow:SetScript("OnUpdate", function(self, elapsed)
     recalcTimer = recalcTimer + elapsed
     if recalcTimer >= RECALC_INTERVAL then
       recalcTimer = 0
-      self:Refresh(false, false)
+      TimedRefresh(self)
     end
   end
 end)
