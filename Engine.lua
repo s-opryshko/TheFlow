@@ -2012,9 +2012,6 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     end
   end
 
-  local function IsGiverSide(e)
-    return e.status == "Available" or e.status == "TurnIn"
-  end
   local function IsPrereqLink(t, aq)
     if t.status ~= "TurnIn" or aq.status ~= "Available" then return false end
     if not SharesAnyKey(t.takerKeys, aq.giverKeys) then return false end
@@ -2030,22 +2027,45 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
     return false
   end
 
-  local function GetGiverTakerKeys(e)
-    if e.status == "TurnIn" then
-      return e.takerKeys
-    elseif e.status == "Available" then
-      return e.giverKeys
-    end
-    return nil
+  -- A friendly "creature objective" is somebody to talk to, not a mob to kill
+  local function IsFriendlyNpc(npcID)
+    local friendlyTo = DB:GetNpcFaction(npcID)
+    local side = (playerFaction == "Alliance" and "A") or (playerFaction == "Horde" and "H")
+    return side and type(friendlyTo) == "string" and friendlyTo:find(side, 1, true) ~= nil
   end
+
+  -- Mobs of a quest; one that is ready to turn in only has those of later chain steps
+  local function GroupMobs(e)
+    local mobs = {}
+    for npcID in pairs((e.status == "TurnIn" and e.laterChainMobs or e.chainMobs) or {}) do
+      if not IsFriendlyNpc(npcID) then mobs[npcID] = true end
+    end
+    return mobs
+  end
+
+  -- NPCs (and objects) the player goes to for the quest: giver of an untaken one,
+  -- receiver of a taken one, and friendly NPCs among its objectives
+  local function GroupNpcKeys(e)
+    local keys = {}
+    for key in pairs((e.status == "Available" and e.giverKeys or e.takerKeys) or {}) do
+      keys[key] = true
+    end
+    if e.status == "InProgress" then
+      for npcID in pairs(e.killMobs or {}) do
+        if IsFriendlyNpc(npcID) then keys["N:" .. npcID] = true end
+      end
+    end
+    return keys
+  end
+
+  -- Shared mobs come first: a quest that fits both kinds of group joins the mob group
   ExtractCaseComponents(function(qi, qj)
-    if not (IsGiverSide(qi) and IsGiverSide(qj)) then return false end
-    return SharesAnyKey(GetGiverTakerKeys(qi), GetGiverTakerKeys(qj)) or IsPrereqLink(qi, qj) or IsPrereqLink(qj, qi)
-  end, 4, "G")
+    return SharesAnyKey(GroupMobs(qi), GroupMobs(qj))
+  end, 3, "M")
 
   ExtractCaseComponents(function(qi, qj)
-    return SharesAnyKey(qi.chainMobs, qj.chainMobs)
-  end, 3, "M")
+    return SharesAnyKey(GroupNpcKeys(qi), GroupNpcKeys(qj)) or IsPrereqLink(qi, qj) or IsPrereqLink(qj, qi)
+  end, 4, "G")
 
   for i = 1, n do
     if not assigned[i] then
