@@ -62,6 +62,7 @@ local DEFAULTS = {
   showRepeatableQuests = true,
   showClassQuests = true,
   showProfessionQuests = true,
+  showCompletedQuests = false,
   showOtherQuests = true,
   showOtherObjectives = true,
   showBlizzardTracker = true,
@@ -302,6 +303,28 @@ NS.L_TAKER_LABEL = L_TAKER_LABEL
 NS.L_COMPLETE_OBJ = L_COMPLETE_OBJ
 NS.L_FAILED_LABEL = L_FAILED_LABEL
 NS.activeQuestMap = activeQuestMap
+
+-- Long work runs in a coroutine, a few milliseconds per frame. Its loops call
+-- NS.Breathe(), which pauses the work once the frame's share is used up (and does
+-- nothing when the same code is called directly). Never call it inside pcall or a
+-- sort callback: a coroutine cannot pause there.
+local clock = debugprofilestop or function() return GetTime() * 1000 end
+local sliceThread, sliceEnd
+
+function NS.Breathe()
+  if sliceThread and clock() >= sliceEnd and coroutine.running() == sliceThread then
+    coroutine.yield()
+  end
+end
+
+-- Continues the thread for about that many milliseconds; returns what coroutine.resume does
+function NS.RunSlice(thread, milliseconds)
+  sliceThread, sliceEnd = thread, clock() + milliseconds
+  local ok, a, b, c, d = coroutine.resume(thread)
+  sliceThread = nil
+  return ok, a, b, c, d
+end
+
 NS.RebuildActiveQuestMap = RebuildActiveQuestMap
 NS.IsQuestCompleted = IsQuestCompleted
 NS.IsQuestActive = IsQuestActive

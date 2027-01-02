@@ -1968,6 +1968,12 @@ function Flow:UpdateHeaderToggleButtons()
     end
     UpdateHeaderButtonTooltip(self.futureStepsToggleBtn, hideFuture and L.FUTURE_SHOW_ALL or L.FUTURE_NEARBY_ONLY)
   end
+  if self.completedToggleBtn then
+    local shown = TheFlowDB.showCompletedQuests and true or false
+    local tint = shown and 1 or 0.45
+    self.completedToggleBtn.icon:SetVertexColor(tint, tint, tint, 1)
+    UpdateHeaderButtonTooltip(self.completedToggleBtn, shown and L.COMPLETED_HIDE_TIP or L.COMPLETED_SHOW_TIP)
+  end
   if self.chainNextToggleBtn then
     local hideChain = TheFlowDB.hideChainNext and true or false
     if self.chainNextToggleBtn.icon then
@@ -2090,7 +2096,7 @@ function Flow:CreateUI()
   local function UpdateModeButtonSize(btn)
     btn:SetText(TheFlowDB.viewMode == "dungeon" and L.DUNGEON_LABEL or L.ZONE_LABEL)
     -- the mode button and the zone list split the room left of the icon buttons evenly
-    local buttonsWidth = 6 * HEADER_BTN_SIZE + 5 * 4
+    local buttonsWidth = 7 * HEADER_BTN_SIZE + 6 * 4
     local half = math.floor((WINDOW_WIDTH - WINDOW_PAD * 2 - buttonsWidth - 5 - 4) / 2)
     btn:SetWidth(half)
     if Flow.zoneDropdown then
@@ -2325,6 +2331,19 @@ function Flow:CreateUI()
   end)
   bankToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
   self.bankToggleBtn = bankToggleBtn
+
+  local completedToggleBtn = CreateHeaderIconButton(self, HEADER_BTN_SIZE, "Interface\\Icons\\INV_Scroll_03")
+  completedToggleBtn:SetPoint("RIGHT", bankToggleBtn, "LEFT", -4, 0)
+  completedToggleBtn:SetScript("OnClick", function()
+    TheFlowDB.showCompletedQuests = not TheFlowDB.showCompletedQuests
+    self:UpdateHeaderToggleButtons()
+    self:Refresh(true, false)
+  end)
+  completedToggleBtn:SetScript("OnEnter", function(btn)
+    ShowHeaderButtonTooltip(btn, TheFlowDB.showCompletedQuests and L.COMPLETED_HIDE_TIP or L.COMPLETED_SHOW_TIP)
+  end)
+  completedToggleBtn:SetScript("OnLeave", function() NS.Tooltip:Hide() end)
+  self.completedToggleBtn = completedToggleBtn
   -- inside the zone list, so the list can reach the buttons
   spinnerFrame:SetPoint("LEFT", self.zoneDropdown, "LEFT", 24, 1.5)
   spinnerFrame:SetFrameLevel(self.zoneDropdown:GetFrameLevel() + 3)
@@ -2500,6 +2519,87 @@ local function PlaceQuestTooltip(row, hasCards)
   end
 end
 
+-- Using an item takes a secure button, and frames tied to one cannot be moved or hidden
+-- in combat. So there is a single one apart from the window, put over the quest item
+-- icon while the mouse is on it.
+do
+  local useButton, coveredRow
+  local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
+
+  local function CreateUseButton()
+    useButton = CreateFrame("Button", "TheFlowQuestItemButton", UIParent,
+      "SecureActionButtonTemplate,SecureHandlerEnterLeaveTemplate")
+    useButton:Hide()
+    useButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    useButton:SetAttribute("useOnKeyDown", false)
+    useButton:SetAttribute("type", "item") -- any mouse button
+    useButton:SetAttribute("_onleave", "self:Hide()") -- works in combat too
+
+    useButton.icon = useButton:CreateTexture(nil, "ARTWORK")
+    useButton.icon:SetPoint("TOPLEFT", 4, -4)
+    useButton.icon:SetPoint("BOTTOMRIGHT", -4, 4)
+    useButton.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local hl = useButton:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 0.82, 0, 0.22)
+
+    useButton:HookScript("OnEnter", function(self)
+      NS.Tooltip:SetOwner(self, "ANCHOR_RIGHT")
+      NS.Tooltip:SetHyperlink("item:" .. self.itemID)
+      NS.Tooltip:AddLine(L.ITEM_USE_TIP)
+      NS.Tooltip:Show()
+    end)
+    useButton:HookScript("OnHide", function(self)
+      coveredRow = nil
+      if NS.Tooltip:GetOwner() == self then NS.Tooltip:Hide() end
+    end)
+    -- The list may scroll or change under the button
+    useButton:SetScript("OnUpdate", function(self)
+      if InCombatLockdown() then return end
+      local icon = coveredRow and coveredRow.itemIcon
+      if not icon or not icon:IsVisible() or not icon:IsMouseOver() or coveredRow.itemID ~= self.itemID
+        or getCount(self.itemID) == 0 then
+        self:Hide()
+      end
+    end)
+  end
+
+  local function CoverIcon(row)
+    if not useButton then CreateUseButton() end
+    local icon = row.itemIcon
+    local scale = icon:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    coveredRow = row
+    useButton.itemID = row.itemID
+    useButton.icon:SetTexture(icon.icon:GetTexture())
+    useButton:SetAttribute("item", "item:" .. row.itemID)
+    useButton:SetFrameStrata(icon:GetFrameStrata())
+    useButton:SetFrameLevel(icon:GetFrameLevel() + 5)
+    useButton:SetSize(icon:GetWidth() * scale, icon:GetHeight() * scale)
+    useButton:ClearAllPoints()
+    useButton:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", icon:GetLeft() * scale, icon:GetBottom() * scale)
+    useButton:Show()
+  end
+
+  local function IsOnItemIcon(row)
+    return row.itemID and row.itemIcon:IsVisible() and row.itemIcon:IsMouseOver()
+  end
+
+  -- Runs while the mouse is on a quest row
+  function NS.WatchItemIcon(row)
+    if IsOnItemIcon(row) and not InCombatLockdown() and getCount(row.itemID) > 0 then
+      CoverIcon(row)
+    end
+  end
+
+  -- A click on the icon that could not use the item must not open the map or hide the quest
+  function NS.HandleItemIconClick(row)
+    if not IsOnItemIcon(row) then return false end
+    local message = getCount(row.itemID) > 0 and L.ITEM_IN_COMBAT or L.ITEM_NOT_IN_BAGS
+    UIErrorsFrame:AddMessage(message, 1, 0.1, 0.1)
+    return true
+  end
+end
+
 function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
   if box.questButtons[btnIndex] then
     return box.questButtons[btnIndex]
@@ -2518,13 +2618,13 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
 
   local fontPath, _, flags = GameFontHighlightSmall:GetFont()
   btn.text:SetFont(fontPath, TheFlowDB.fontSize or 12, flags)
-  btn.strikeLines = {}
 
   btn.statusIcon = btn:CreateTexture(nil, "ARTWORK")
   btn.statusIcon:SetSize(14, 14)
   btn.statusIcon:Hide()
 
-  -- Quest item icon: framed like the header buttons, mouse off so clicks reach the quest row
+  -- Quest item icon: framed like the header buttons. Mouse off: the row watches it and
+  -- puts the item button over it.
   local itemIcon = CreateHeaderIconButton(btn, HEADER_BTN_SIZE)
   itemIcon:EnableMouse(false)
   itemIcon:Hide()
@@ -2661,8 +2761,10 @@ function Flow:GetOrCreateBoxQuestButton(box, btnIndex)
     PlaceQuestTooltip(selfBtn, #mobIDs > 0)
     Flow:ShowQuestMobInfoCard(mobIDs, NS.Tooltip)
     Flow.hoveredQuestBtn = selfBtn
+    selfBtn:SetScript("OnUpdate", NS.WatchItemIcon)
   end)
-  btn:SetScript("OnLeave", function()
+  btn:SetScript("OnLeave", function(selfBtn)
+    selfBtn:SetScript("OnUpdate", nil)
     Flow.hoveredQuestBtn = nil
     Flow:HideQuestMobInfoCard()
     Flow:ClearMapHighlight()
@@ -2684,6 +2786,7 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   local itemID = DB:GetQuestItemID(q.questID)
   local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
   local texture = itemID and getInfo and select(5, getInfo(itemID))
+  btn.itemID = texture and itemID or nil
   if texture then
     btn.itemIcon.icon:SetTexture(texture)
     btn.itemIcon:ClearAllPoints()
@@ -2698,12 +2801,6 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   local isNotTaken = (q.status == "Available" or q.status == "ChainLocked")
   local titleColor = isCompleted and "|cff808080" or GetBlizzardQuestColorHex(q.level)
 
-  if btn.strikeLines then
-    for _, lineTex in ipairs(btn.strikeLines) do
-      lineTex:Hide()
-    end
-  end
-
   local statusPrefix = ""
   if q.status == "Failed" then
     local failColor = isPassiveCard and "|cff7f3f3f" or "|cffff3333"
@@ -2717,10 +2814,12 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   end
 
   local chainSuffix = ""
-  local isPartOfChain = (q.chainStep and q.chainStep > 1)
+  -- With completed quests shown, steps are counted from the start of the chain
+  local chainStep = TheFlowDB.showCompletedQuests and q.wholeChainStep or q.chainStep or 1
+  local isPartOfChain = chainStep > 1
     or (q.questData and type(q.questData.nextQuestInChain) == "number" and q.questData.nextQuestInChain > 0)
   if isPartOfChain then
-    chainSuffix = string.format(" (%d)", q.chainStep or 1)
+    chainSuffix = string.format(" (%d)", chainStep)
   end
 
   local statusTexture
@@ -2737,11 +2836,11 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   local levelTag = isDungeonQuest and string.format("%dD", q.level or 0) or tostring(q.level or 0)
   lines[#lines + 1] = string.format("%s%s[%s] %s%s|r%s", statusPrefix, titleColor, levelTag, q.name or "", chainSuffix, zoneBadge)
 
-  if isCompleted or (not isPassiveCard and not isNotTaken and q.status ~= "TurnIn") then
+  if not isCompleted and not isPassiveCard and not isNotTaken and q.status ~= "TurnIn" then
     local objList = q.objectives or {}
     for _, objEntry in ipairs(objList) do
       local objText = (type(objEntry) == "table") and objEntry.text or tostring(objEntry)
-      local isDone = isCompleted or ((type(objEntry) == "table") and objEntry.done)
+      local isDone = (type(objEntry) == "table") and objEntry.done
       local objColor = isDone and "|cff808080" or "|cffe6e6e6"
       lines[#lines + 1] = string.format("  %s- %s|r", objColor, objText)
     end
@@ -2749,9 +2848,8 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
 
   btn.text:SetText(table.concat(lines, "\n"))
   btn.hasIcon = texture and true or false
-  btn.isStruck = isCompleted
-  btn.textWidth = textWidth
-  btn:SetScript("OnClick", function(_, mouseButton)
+  btn:SetScript("OnClick", function(selfBtn, mouseButton)
+    if NS.HandleItemIconClick(selfBtn) then return end
     if mouseButton == "RightButton" then
       Flow.hoveredQuestBtn = nil
       Flow:HideQuestMobInfoCard()
@@ -2772,30 +2870,6 @@ function Flow:RenderQuestEntryInBox(box, btnIndex, q, isPassiveCard)
   btn:Show()
 end
 
-local function StrikeRowText(btn, padTop)
-  btn.strikeLines = btn.strikeLines or {}
-  local fontSize = TheFlowDB.fontSize or 12
-  local lineStep = fontSize + 3
-  local maxW = btn.textWidth - 4
-  local textW = math.min(maxW, math.max(20, btn.text:GetStringWidth() or maxW))
-  local lineCount = math.max(1, math.floor((btn.text:GetStringHeight() + 2) / lineStep))
-  for i = 1, lineCount do
-    local lineTex = btn.strikeLines[i]
-    if not lineTex then
-      lineTex = btn:CreateTexture(nil, "OVERLAY")
-      lineTex:SetHeight(1)
-      lineTex:SetColorTexture(0.50, 0.50, 0.50, 0.90)
-      btn.strikeLines[i] = lineTex
-    end
-    lineTex:ClearAllPoints()
-    local yLine = -(padTop + (i - 1) * lineStep + fontSize * 0.52)
-    local xStart = (i == 1) and ROW_TEXT_X or (ROW_TEXT_X + 6)
-    lineTex:SetPoint("TOPLEFT", btn, "TOPLEFT", xStart, yLine)
-    lineTex:SetWidth(math.max(12, textW - (xStart - ROW_TEXT_X)))
-    lineTex:Show()
-  end
-end
-
 -- Stacks the card's rows edge to edge and returns the card height.
 local function LayoutCardRows(box, count)
   local y = CARD_INSET
@@ -2811,9 +2885,6 @@ local function LayoutCardRows(box, count)
     -- centered on the title line
     btn.statusIcon:ClearAllPoints()
     btn.statusIcon:SetPoint("CENTER", btn, "TOPLEFT", ROW_ICON_X + 7, -(padTop + (TheFlowDB.fontSize or 12) / 2))
-    if btn.isStruck then
-      StrikeRowText(btn, padTop)
-    end
     btn:ClearAllPoints()
     btn:SetPoint("TOPLEFT", CARD_INSET, -y)
     y = y + height
@@ -2939,7 +3010,7 @@ function Flow:RenderAllCards()
   local hasVisibleActive = false
   if total > 0 and hidePassiveSteps then
     for _, c in ipairs(self.currentCards) do
-      if c.isActive then
+      if c.isActive or (c.isCompleted and TheFlowDB.showCompletedQuests) then
         hasVisibleActive = true
         break
       end
@@ -2963,7 +3034,8 @@ function Flow:RenderAllCards()
 
   for cardIdx, cardData in ipairs(self.currentCards) do
     local isPassiveCard = cardData.isPassive and true or false
-    if not (hidePassiveSteps and isPassiveCard) then
+    if not (hidePassiveSteps and isPassiveCard)
+      or (cardData.isCompleted and TheFlowDB.showCompletedQuests) then
 
     if not isPassiveCard and not placedActiveHeader then
       placedActiveHeader = true
@@ -3018,22 +3090,124 @@ function Flow:RenderAllCards()
   self:AutoFitMainWindowHeight(finalHeight)
 end
 
-function Flow:Refresh(resetIndex, keepSpinnerMode)
-  self:CreateUI()
-  EnsureMapHooks()
-  EnsureOverlapHooks()
+-- The quest list is built a few milliseconds per frame, see NS.RunSlice in Core.lua
+do
+  local CLICK_MS, BACKGROUND_MS = 10, 3
+  local current, queued -- the build in progress and the one to follow it
+  local driver = CreateFrame("Frame")
+  driver:Hide()
 
-  local ok, cards, zoneName, dbCount, candCount = pcall(function() return self:BuildQuestCards() end)
-  if not ok then
-    UIDropDownMenu_SetText(self.zoneDropdown, "|cffff4444Error:|r " .. tostring(cards))
-    print("|cffff4444[The Flow Error]|r " .. tostring(cards))
-    return
+  local function Begin(request)
+    Flow:CreateUI()
+    EnsureMapHooks()
+    EnsureOverlapHooks()
+    request.thread = coroutine.create(function() return Flow:BuildQuestCards() end)
+    current = request
+    driver:Show()
   end
 
-  self.currentCards = cards
-  self.lastDbCount = dbCount
-  self.lastCandCount = candCount
+  -- What the list shows, leaving out distances
+  local function CardsSignature(cards, zoneName)
+    local parts = { tostring(zoneName), tostring(TheFlowDB.viewMode) }
+    for _, card in ipairs(cards) do
+      parts[#parts + 1] = string.format("%s/%s/%s", tostring(card.cardKey), tostring(card.isActive), tostring(card.isCompleted))
+      for _, q in ipairs(card.orderedQuests or {}) do
+        parts[#parts + 1] = tostring(q.questID) .. ":" .. tostring(q.status)
+      end
+    end
+    return table.concat(parts, ";")
+  end
 
+  -- Same list as on screen: take over the new distances without drawing it again
+  local function UpdateDistances(shown, built)
+    for i, card in ipairs(shown) do
+      local newCard = built[i]
+      card.sortDist, card.worldDist, card.minDist, card.routePoint =
+        newCard.sortDist, newCard.worldDist, newCard.minDist, newCard.routePoint
+      for k, q in ipairs(card.orderedQuests or {}) do
+        local newQuest = newCard.orderedQuests[k]
+        q.dist, q.bestCoord, q.mapCoords = newQuest.dist, newQuest.bestCoord, newQuest.mapCoords
+      end
+    end
+  end
+
+  local function Apply(request)
+    local signature = CardsSignature(request.cards, request.zoneName)
+    if request.onlyIfChanged and signature == Flow.shownSignature then
+      UpdateDistances(Flow.currentCards, request.cards)
+    else
+      Flow.shownSignature = signature
+      Flow.currentCards = request.cards
+      Flow.lastDbCount = request.dbCount
+      Flow.lastCandCount = request.candCount
+      Flow:ShowBuiltCards(request.zoneName)
+    end
+    if not request.keepSpinner then
+      Flow:SetSpinnerMode("COUNTDOWN", 4.0)
+    end
+  end
+
+  local function Step()
+    local request = current
+    if not request then
+      driver:Hide()
+      return
+    end
+
+    if not request.cards then
+      local ok, cards, zoneName, dbCount, candCount = NS.RunSlice(request.thread, request.budget)
+      if not ok then
+        current = nil
+        Flow.shownSignature = nil
+        Flow:SetSpinnerMode("COUNTDOWN", 4.0)
+        UIDropDownMenu_SetText(Flow.zoneDropdown, "|cffff4444Error:|r " .. tostring(cards))
+        print("|cffff4444[The Flow Error]|r " .. tostring(cards))
+        return
+      end
+      if coroutine.status(request.thread) ~= "dead" then return end
+      request.cards, request.zoneName, request.dbCount, request.candCount = cards, zoneName, dbCount, candCount
+      if request.background then return end -- drawn in a frame of its own
+    end
+
+    -- Drawing would reload the hovered quest's tooltip and portraits, so wait
+    local hovered = Flow.hoveredQuestBtn
+    if request.background and hovered and hovered:IsVisible() and hovered:IsMouseOver() then return end
+
+    current = nil
+    Apply(request)
+    if queued and not current then
+      local nextRequest = queued
+      queued = nil
+      Begin(nextRequest)
+    end
+  end
+  driver:SetScript("OnUpdate", Step)
+
+  -- For the player's own actions: drops a build in progress, its settings are outdated
+  function Flow:Refresh(_, keepSpinnerMode)
+    queued = nil
+    Begin({ keepSpinner = keepSpinnerMode, budget = CLICK_MS })
+    Step()
+    if current and not keepSpinnerMode then
+      self:SetSpinnerMode("FAST", 30)
+    end
+  end
+
+  -- For events and the timer: follows a build in progress instead of restarting it
+  function Flow:RefreshInBackground(keepSpinnerMode, onlyIfChanged)
+    local request = {
+      keepSpinner = keepSpinnerMode, onlyIfChanged = onlyIfChanged, background = true, budget = BACKGROUND_MS,
+    }
+    if not current then
+      Begin(request)
+    elseif not onlyIfChanged then
+      request.keepSpinner = keepSpinnerMode and (not queued or queued.keepSpinner)
+      queued = request
+    end
+  end
+end
+
+function Flow:ShowBuiltCards(zoneName)
   if self.UpdateModeButtonSize then
     self.UpdateModeButtonSize()
   elseif self.modeBtn then
@@ -3060,10 +3234,6 @@ function Flow:Refresh(resetIndex, keepSpinnerMode)
   self:ApplyBlizzardTrackerVisibility()
   self:ApplyBlizzardAreaHighlightSetting()
   self:CheckOverlapAndAutoCollapse()
-
-  if not keepSpinnerMode then
-    self:SetSpinnerMode("COUNTDOWN", 4.0)
-  end
 end
 
 function Flow:ShowQuestRecord(questID)

@@ -512,6 +512,7 @@ function DB:GetQuestIDsByStarterNpc()
 
   local questIDsByNpc = {}
   for _, questID in ipairs(questIDs) do
+    NS.Breathe()
     local q = self:GetQuest(questID)
     if q and type(q.startedBy) == "table" and type(q.startedBy[1]) == "table" then
       for _, npcID in ipairs(q.startedBy[1]) do

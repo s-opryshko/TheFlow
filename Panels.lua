@@ -1083,6 +1083,7 @@ end
 
 local initialLoadDone = false
 local pendingEventRefresh = false
+local zoneWasChanged = false
 local eventThrottleTimer = 0
 
 function Flow:StartInitialLoadSpin()
@@ -1095,10 +1096,9 @@ function Flow:StartInitialLoadSpin()
 end
 
 -- The timed refresh only matters when the player has moved (quest and zone changes
--- come as events), and it must not stutter the game where a rebuild is expensive.
+-- come as events); now and then everything is drawn anew anyway.
 local FULL_REFRESH_INTERVAL = 30
-local SLOW_REFRESH_MS = 50
-local lastSignature, lastRefreshAt, lastRefreshMs = nil, 0, 0
+local lastSignature, lastFullAt = nil, 0
 
 local function PlayerSignature()
   local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -1110,14 +1110,11 @@ end
 
 local function TimedRefresh(flow)
   local signature, now = PlayerSignature(), GetTime()
-  if now - lastRefreshAt < FULL_REFRESH_INTERVAL
-    and (signature == lastSignature or lastRefreshMs > SLOW_REFRESH_MS) then
-    return
-  end
-  local started = debugprofilestop and debugprofilestop() or 0
-  flow:Refresh(false, false)
-  lastRefreshMs = debugprofilestop and (debugprofilestop() - started) or 0
-  lastSignature, lastRefreshAt = signature, now
+  local isFull = now - lastFullAt >= FULL_REFRESH_INTERVAL
+  if not isFull and signature == lastSignature then return end
+  lastSignature = signature
+  if isFull then lastFullAt = now end
+  flow:RefreshInBackground(false, not isFull)
 end
 
 Flow:SetScript("OnUpdate", function(self, elapsed)
@@ -1144,7 +1141,13 @@ Flow:SetScript("OnUpdate", function(self, elapsed)
       pendingEventRefresh = false
       eventThrottleTimer = 0
       if self:IsShown() then
-        self:Refresh(false, initialLoadDone == false)
+        if zoneWasChanged then
+          -- a build in progress is for the zone just left
+          self:Refresh(false, initialLoadDone == false)
+        else
+          self:RefreshInBackground(initialLoadDone == false)
+        end
+        zoneWasChanged = false
       end
     end
   end
@@ -1154,7 +1157,7 @@ Flow:SetScript("OnUpdate", function(self, elapsed)
     if initLoadTimer >= INITIAL_SPIN_DURATION then
       initialLoadDone = true
       recalcTimer = 0
-      self:Refresh(true, false)
+      self:RefreshInBackground(false)
     end
   else
     recalcTimer = recalcTimer + elapsed
@@ -1336,6 +1339,7 @@ Flow:SetScript("OnEvent", function(self, event, arg1)
     end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" then
     if TheFlowDB and event == "ZONE_CHANGED_NEW_AREA" then
+      zoneWasChanged = true
       SyncDungeonMode()
       self:PreloadElitePortraits()
     end

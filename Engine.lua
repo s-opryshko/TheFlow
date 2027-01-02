@@ -322,7 +322,7 @@ local function IsQuestEligible(q, allowReturningPreQuests)
   local playerLevel = UnitLevel("player") or 1
   if not isActive then
     if isCompleted then
-      if not isDungeonMode then return false end
+      if not (isDungeonMode or TheFlowDB.showCompletedQuests) then return false end
       if not MatchesQuestTypeSettings(q) then return false end
       return true
     end
@@ -409,7 +409,7 @@ local function GetQuestStatus(q, allowReturningPreQuests)
     end
     return "InProgress"
   end
-  if TheFlowDB.viewMode == "dungeon" and IsQuestCompleted(q.id) then
+  if (TheFlowDB.viewMode == "dungeon" or TheFlowDB.showCompletedQuests) and not IsQuestActive(q.id) and IsQuestCompleted(q.id) then
     return "Completed"
   end
   if not ArePrerequisitesSatisfied(q, allowReturningPreQuests) then
@@ -1586,6 +1586,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   if not cachedCandidateIDs then
     cachedCandidateIDs = {}
     for _, questID in ipairs(allIDs) do
+      NS.Breathe()
       local q = DB:GetQuest(questID)
       if q then
         local zoneMatch = (targetAreaID > 0 and q.zoneOrSort == targetAreaID)
@@ -1688,6 +1689,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   end
 
   for _, questID in ipairs(candidateIDs) do
+    NS.Breathe()
     local q = DB:GetQuest(questID)
     if q and IsQuestEligible(q, false) then
       local status = GetQuestStatus(q, false)
@@ -1718,6 +1720,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
     end
     for _, questID in ipairs(relatedQuestIDs) do
+      NS.Breathe()
       if not eligibleByID[questID] then
         local q = DB:GetQuest(questID)
         if q and IsQuestEligible(q, true) then
@@ -1818,6 +1821,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       end
 
       for _, m in ipairs(members) do
+        NS.Breathe()
         local qd = m.questData
         local hasChain = qd and (type(qd.nextQuestInChain) == "number" and qd.nextQuestInChain > 0)
         local prereqIDs = CollectUnmetPrereqIDs(qd, nil, nil, 1)
@@ -1851,6 +1855,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
           while type(nextID) == "number" and nextID > 0 and not seenChain[nextID] and steps < 30 do
             seenChain[nextID] = true
             steps = steps + 1
+            NS.Breathe()
             local nq = DB:GetQuest(nextID)
             if not nq then break end
             if not IsQuestCompleted(nq.id) then
@@ -1992,6 +1997,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
       return x
     end
     for i = 1, n do
+      NS.Breathe()
       if not assigned[i] then
         for j = i + 1, n do
           if not assigned[j] and edgeCheckFn(eligibleList[i], eligibleList[j]) then
@@ -2046,8 +2052,12 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   end
 
   -- Mobs of a quest; one that is ready to turn in only has those of later chain steps
+  -- (kept per quest, as every pair of quests is compared)
+  local groupMobs, groupNpcKeys = {}, {}
   local function GroupMobs(e)
+    if groupMobs[e] then return groupMobs[e] end
     local mobs = {}
+    groupMobs[e] = mobs
     for npcID in pairs((e.status == "TurnIn" and e.laterChainMobs or e.chainMobs) or {}) do
       if not IsFriendlyNpc(npcID) then mobs[npcID] = true end
     end
@@ -2057,7 +2067,9 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   -- NPCs (and objects) the player goes to for the quest: giver of an untaken one,
   -- receiver of a taken one, and friendly NPCs among its objectives
   local function GroupNpcKeys(e)
+    if groupNpcKeys[e] then return groupNpcKeys[e] end
     local keys = {}
+    groupNpcKeys[e] = keys
     for key in pairs((e.status == "Available" and e.giverKeys or e.takerKeys) or {}) do
       keys[key] = true
     end
@@ -2079,6 +2091,7 @@ function Flow:BuildGroupsForTargetZone(targetAreaID, targetUiMapID, targetZoneNa
   end, 4, "G")
 
   for i = 1, n do
+    NS.Breathe()
     if not assigned[i] then
       CreateGroupFromIndices({ i }, 0, "S")
     end
@@ -2383,7 +2396,64 @@ function Flow:GetQuestMapCoords(questID, status, uiMapID)
     { quest = quest, status = status })
 end
 
+-- Place of a quest in its whole chain, completed steps included: step and first quest
+local function ResolveWholeChain(questID)
+  local step, seen = 1, { [questID] = true }
+  local q = DB:GetQuest(questID)
+  while q do
+    local parentID = (type(q.preQuestSingle) == "table" and q.preQuestSingle[1])
+      or (type(q.preQuestGroup) == "table" and q.preQuestGroup[1])
+    if type(parentID) ~= "number" or parentID <= 0 or seen[parentID] then break end
+    seen[parentID] = true
+    q = DB:GetQuest(parentID)
+    if q then
+      step, questID = step + 1, parentID
+    end
+  end
+  return step, questID
+end
+
+-- With completed quests shown, a card lists its separate quests by level, then its
+-- chains (the lowest one first), each in its own order.
+local function SortCardQuests(card)
+  local quests = card.orderedQuests
+  local chainLevel = {}
+  for _, q in ipairs(quests) do
+    local nextID = q.questData and q.questData.nextQuestInChain
+    q.wholeChainStep, q.wholeChainRoot = ResolveWholeChain(q.questID)
+    q.inChain = q.wholeChainStep > 1 or (type(nextID) == "number" and nextID > 0)
+    if q.inChain then
+      local level = q.level or 0
+      chainLevel[q.wholeChainRoot] = math.min(chainLevel[q.wholeChainRoot] or level, level)
+    end
+  end
+  table.sort(quests, function(a, b)
+    if a.inChain ~= b.inChain then return b.inChain end
+    if a.inChain then
+      if a.wholeChainRoot ~= b.wholeChainRoot then
+        local la, lb = chainLevel[a.wholeChainRoot], chainLevel[b.wholeChainRoot]
+        if la ~= lb then return la < lb end
+        return a.wholeChainRoot < b.wholeChainRoot
+      end
+      if a.wholeChainStep ~= b.wholeChainStep then return a.wholeChainStep < b.wholeChainStep end
+    end
+    if (a.level or 0) ~= (b.level or 0) then return (a.level or 0) < (b.level or 0) end
+    return a.questID < b.questID
+  end)
+end
+
 function Flow:BuildQuestCards()
+  local cards, zoneName, dbCount, candCount, isFallback = self:CollectQuestCards()
+  if TheFlowDB.showCompletedQuests then
+    for _, card in ipairs(cards) do
+      NS.Breathe()
+      SortCardQuests(card)
+    end
+  end
+  return cards, zoneName, dbCount, candCount, isFallback
+end
+
+function Flow:CollectQuestCards()
   if not DB.mode and not DB:Init() then
     return {}, "QuestieDB not loaded", 0, 0, false
   end
@@ -2471,6 +2541,7 @@ function Flow:BuildQuestCards()
     end
 
     for _, g in ipairs(dungeonGroups) do
+      NS.Breathe()
       if FilterIgnoredQuests(g) then
         local filteredQuests = {}
         local seenInCard = {}
@@ -2606,7 +2677,24 @@ function Flow:BuildQuestCards()
   local headerZoneLabel = zHierarchy.displayZoneName
   local fallbackRootAreaID = zHierarchy.primaryAreaID
 
-  if not selectedZone and #cards == 0 and fallbackRootAreaID and fallbackRootAreaID > 0 then
+  local function IsCardCompleted(card)
+    for _, q in ipairs(card.orderedQuests) do
+      if q.status ~= "Completed" then return false end
+    end
+    return true
+  end
+
+  -- Completed quests don't count: a zone with nothing left to do still offers its neighbours
+  local completedCards, hasOpenCard = {}, false
+  for _, c in ipairs(cards) do
+    if IsCardCompleted(c) then
+      completedCards[#completedCards + 1] = c
+    else
+      hasOpenCard = true
+    end
+  end
+
+  if not selectedZone and not hasOpenCard and fallbackRootAreaID and fallbackRootAreaID > 0 then
     local nearestZones = DB:GetNearestZoneHops(fallbackRootAreaID, 3)
     local nearbyCollected = {}
     local bestHop = nil
@@ -2629,7 +2717,7 @@ function Flow:BuildQuestCards()
           fallbackZoneNames[#fallbackZoneNames + 1] = nName
         end
         for _, c in ipairs(nCards) do
-          if FilterIgnoredQuests(c) then
+          if FilterIgnoredQuests(c) and not IsCardCompleted(c) then
             nearbyCollected[#nearbyCollected + 1] = c
           end
         end
@@ -2638,6 +2726,9 @@ function Flow:BuildQuestCards()
 
     if #nearbyCollected > 0 then
       cards = nearbyCollected
+      for _, c in ipairs(completedCards) do
+        cards[#cards + 1] = c
+      end
       showingNearbyFallback = true
       if #fallbackZoneNames == 1 then
         headerZoneLabel = string.format("%s -> %s", zHierarchy.displayZoneName, fallbackZoneNames[1])
@@ -2650,6 +2741,8 @@ function Flow:BuildQuestCards()
 
   local pCont, pwx, pwy = MapPosToWorld(zHierarchy.primaryUiMapID, px, py)
   for _, c in ipairs(cards) do
+    NS.Breathe()
+    c.isCompleted = IsCardCompleted(c)
     local rp = c.routePoint
     local gCont, gx, gy = MapPosToWorld(c.uiMapID, rp and rp.x, rp and rp.y)
     if pCont and gCont then
@@ -2664,6 +2757,9 @@ function Flow:BuildQuestCards()
   end
 
   table.sort(cards, function(a, b)
+    if a.isCompleted ~= b.isCompleted then
+      return not a.isCompleted
+    end
     if (a.hopDistance or 0) ~= (b.hopDistance or 0) then
       return (a.hopDistance or 0) < (b.hopDistance or 0)
     end
