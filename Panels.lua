@@ -1503,9 +1503,9 @@ end
 
 local function AddHoldingLines(tooltip, title, list)
   if #list == 0 then return false end
-  tooltip:AddLine(title, 0.38, 0.65, 0.98)
+  tooltip:AddLine(title, 1, 0.82, 0)
   for _, entry in ipairs(list) do
-    tooltip:AddLine(string.format("  %s (%d)", entry.charKey, entry.count), 0.9, 0.9, 0.9)
+    tooltip:AddLine(string.format("  %s (%d)", entry.charKey, entry.count), 1, 1, 1)
   end
   return true
 end
@@ -1550,11 +1550,11 @@ local function AddOwnHoldingLines(tooltip, itemID)
   local place = GetHoveredItemPlace(tooltip)
   local added = false
   if place ~= "bags" and inBags > 0 then
-    tooltip:AddLine(string.format(L.OWN_IN_BAGS, inBags), 0.38, 0.65, 0.98)
+    tooltip:AddLine(string.format(L.OWN_IN_BAGS, inBags), 1, 1, 1)
     added = true
   end
   if place ~= "bank" and inBank > 0 then
-    tooltip:AddLine(string.format(L.OWN_IN_BANK, inBank), 0.38, 0.65, 0.98)
+    tooltip:AddLine(string.format(L.OWN_IN_BANK, inBank), 1, 1, 1)
     added = true
   end
   return added
@@ -1579,7 +1579,7 @@ local function BuildItemLines(tooltip, data)
   local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local stackSize = getInfo and select(8, getInfo(itemID))
   if stackSize and stackSize > 1 then
-    tooltip:AddLine(string.format(L.STACK_SIZE, stackSize), 0.9, 0.9, 0.9)
+    tooltip:AddLine(string.format(L.STACK_SIZE, stackSize), 1, 1, 1)
     changed = true
   end
   if AddOwnHoldingLines(tooltip, itemID) then
