@@ -227,7 +227,23 @@ local function IsQuestProfession(q)
   return false
 end
 
+-- Library book returns (Owen Thadd / Garion Wendell), including the "hand in N books"
+-- rewards. They count as "other" quests only, whatever their level colour.
+local LIBRARY_BOOK_QUEST_IDS = {
+  [78124] = true, [78127] = true, [78142] = true, [78143] = true, [78145] = true, [78146] = true,
+  [78147] = true, [78148] = true, [78149] = true, [78150] = true, [79091] = true, [79092] = true,
+  [79093] = true, [79094] = true, [79095] = true, [79096] = true, [79097] = true, [79535] = true,
+  [79536] = true, [79947] = true, [79948] = true, [79949] = true, [79950] = true, [79951] = true,
+  [79952] = true, [79953] = true, [81947] = true, [81949] = true, [81951] = true, [81952] = true,
+  [81953] = true, [81954] = true, [81955] = true, [81956] = true, [82208] = true, [84394] = true,
+  [84395] = true, [84396] = true, [84397] = true, [84398] = true, [84399] = true, [84400] = true,
+  [84401] = true, [84402] = true,
+}
+
 local function MatchesQuestTypeSettings(q)
+  if LIBRARY_BOOK_QUEST_IDS[q.id] and (TheFlowDB.viewMode == "dungeon" or not DB:IsQuestDungeon(q)) then
+    return TheFlowDB.showOtherQuests ~= false
+  end
   if TheFlowDB.viewMode ~= "dungeon" and DB:IsQuestDungeon(q) then return false end
   local isPvp = IsQuestPvP(q)
   local isElite = IsQuestEliteOrGroup(q)
@@ -981,11 +997,6 @@ local function CollectUnmetPrereqIDs(q, visited, outIDs, depth)
     end
   end
   return outIDs
-end
-
-function Flow:ClearZoneCache()
-  wipe(zoneQuestCache)
-  wipe(emptyZoneScans)
 end
 
 local function BuildGroupKey(members)

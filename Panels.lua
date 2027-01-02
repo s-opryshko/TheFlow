@@ -565,7 +565,7 @@ local function InitSettings()
   Flow.settingsInitialized = true
 
   local opts = CreateFrame("Frame", "TheFlowSettingsFrame", UIParent, "BackdropTemplate")
-  opts:SetSize(270, 570)
+  opts:SetSize(270, 522)
   opts:SetPoint("CENTER", UIParent, "CENTER", 250, 0)
   NS.SetWindowStrata(opts, "FULLSCREEN_DIALOG", true)
   opts:SetClampedToScreen(true)
@@ -648,16 +648,6 @@ local function InitSettings()
     Flow:ApplyNameplateRange()
     if not TheFlowDB.eliteAlert then Flow:HideEliteAlert() end
   end)
-
-  local refreshBtn = CreateFrame("Button", nil, opts, "UIPanelButtonTemplate")
-  refreshBtn:SetSize(220, 22)
-  refreshBtn:SetPoint("TOPLEFT", 12, -518)
-  refreshBtn:SetText(L.REFRESH_TIP)
-  refreshBtn:SetScript("OnClick", function()
-    Flow:ClearZoneCache()
-    Flow:StartInitialLoadSpin()
-  end)
-  Flow.refreshBtn = refreshBtn
 end
 
 function Flow:ToggleSettings()
@@ -1279,6 +1269,8 @@ end
 
 Flow:RegisterEvent("ZONE_CHANGED_INDOORS")
 Flow:RegisterEvent("MERCHANT_SHOW")
+-- A new level changes which quests are offered and their colours
+Flow:RegisterEvent("PLAYER_LEVEL_UP")
 Flow:SetScript("OnEvent", function(self, event, arg1)
   if event == "PLAYER_TARGET_CHANGED" then
     self:RecordEliteMobUnit("target")
